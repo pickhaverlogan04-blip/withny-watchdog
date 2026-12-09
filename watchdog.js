@@ -106,6 +106,20 @@ const edit = (chatId, messageId, text, kb) =>
 const delMsg = (chatId, messageId) => tg('deleteMessage', { chat_id: chatId, message_id: messageId });
 const answer = (id, text) => tg('answerCallbackQuery', { callback_query_id: id, ...(text ? { text } : {}) });
 
+/** 发一条会自己消失的临时消息（确认/提示），避免群里堆积 */
+function sendTemp(chatId, text, seconds = 5) {
+  return send(chatId, text).then((m) => {
+    if (m.ok) setTimeout(() => delMsg(chatId, m.result.message_id).catch(() => {}), seconds * 1000);
+    return m;
+  });
+}
+
+/** 编辑成确认文案后自动删除（用于面板消息收尾） */
+async function editThenDelete(chatId, messageId, text, seconds = 4) {
+  await edit(chatId, messageId, text);
+  setTimeout(() => delMsg(chatId, messageId).catch(() => {}), seconds * 1000);
+}
+
 async function alert(text) {
   if (!TG_TOKEN || !TG_CHAT) { log('ALERT (no tg):', text); return; }
   if (Date.now() - lastAlertAt < 30 * 60 * 1000) { log('ALERT suppressed:', text); return; }
@@ -181,9 +195,12 @@ async function handleMessage(store, msg) {
       if (n <= 0) delete store.data.tasks[pending.username];
       else { t.type = 'limited'; t.remain = n; t.skipNext = false; }
       changed = true;
-      await send(chatId, n <= 0 ? `🗑 已移除 ${pending.name || pending.username}` : `✅ ${pending.name || pending.username} — 剩余 ${n} 场`);
+      await sendTemp(chatId, n <= 0 ? `🗑 已移除 ${pending.name || pending.username}` : `✅ ${pending.name || pending.username} — 剩余 ${n} 场`);
     }
+    const pc = pending.panelChatId;
+    const pm = pending.panelMsgId;
     delete store.data.ui.pending;
+    if (pc && pm) await delMsg(pc, pm).catch(() => {});
     if (isGroup) await delMsg(chatId, msg.message_id);
     if (changed) await refreshList(store);
     return true;
@@ -194,7 +211,7 @@ async function handleMessage(store, msg) {
   const key = username.toLowerCase();
   const info = await fetchUserName(username);
   if (info.notFound) {
-    await send(chatId, `⚠️ withny 上找不到「${key}」这个主播（404）。\n链接可能有误，或者这个主播已经注销/改名。`);
+    await sendTemp(chatId, `⚠️ withny 上找不到「${key}」这个主播（接口返回 404）。\n链接可能有误，或者这个主播已经注销/改名。`, 8);
     if (isGroup) await delMsg(chatId, msg.message_id);
     return false;
   }
@@ -224,6 +241,15 @@ async function handleCallback(store, cq) {
     return false;
   }
   if (data === 'b' || data === 'r') {
+    // 「返回清单」只对置顶那条清单消息生效；如果点的是旧面板残留，直接删掉它，
+    // 否则它会被 edit 成一条新的「录制清单」，导致群里出现第二条
+    if (msgId !== store.data.ui?.listMessageId) {
+      await delMsg(chatId, msgId).catch(() => {});
+      ui.view = 'list';
+      ui.lastListText = null;
+      await refreshList(store);
+      return true;
+    }
     ui.view = 'list';
     const r = renderList(store.data.tasks, store.data.active, Date.now());
     ui.lastListText = r.text;
@@ -258,9 +284,10 @@ async function handleCallback(store, cq) {
     const t = store.data.tasks[username];
     delete store.data.tasks[username];
     delete store.data.active[username];
-    ui.view = 'list';
     changed = true;
-    await edit(chatId, msgId, `🗑 已删除「${t?.name || username}」`, [[{ text: '🔙 返回清单', callback_data: 'b' }]]);
+    // 提示用临时消息（几秒后消失），置顶清单本身只负责展示，不当确认板用
+    await sendTemp(chatId, `🗑 已删除「${t?.name || username}」`);
+    ui.view = 'list';
     ui.lastListText = null;
     await refreshList(store);
     return true;
@@ -271,26 +298,33 @@ async function handleCallback(store, cq) {
     const cached = store.data.ui?.pendingNames?.[username];
     const name = cached || (await fetchUserName(username)).name || store.data.tasks[username]?.name || username;
     const old = store.data.tasks[username] || {};
+    let confirmText = '';
     if (kind === 'f') {
       store.data.tasks[username] = { type: 'forever', remain: 0, skipNext: false, name, addedAt: old.addedAt || new Date().toISOString() };
-      await edit(chatId, msgId, `✅ ${name} — 长期录制（每场都录）`, [[{ text: '🔙 返回清单', callback_data: 'b' }]]);
+      confirmText = `✅ ${name} — 长期录制（每场都录）`;
     } else if (kind === 's') {
       store.data.tasks[username] = { type: 'limited', remain: old.remain || 1, skipNext: true, name, addedAt: old.addedAt || new Date().toISOString() };
-      await edit(chatId, msgId, `⏭️ ${name} — 本场不录，下一场开始录`, [[{ text: '🔙 返回清单', callback_data: 'b' }]]);
+      confirmText = `⏭️ ${name} — 本场不录，下一场开始录`;
     } else {
       const n = Number(kind) || 1;
       store.data.tasks[username] = { type: 'limited', remain: n, skipNext: false, name, addedAt: old.addedAt || new Date().toISOString() };
-      await edit(chatId, msgId, `✅ ${name} — 录 ${n} 场`, [[{ text: '🔙 返回清单', callback_data: 'b' }]]);
+      confirmText = `✅ ${name} — 录 ${n} 场`;
     }
     changed = true;
     await refreshList(store);
+    // 面板消息收尾：确认一下然后自己消失，不留「返回清单」按钮（否则会变成第二条清单）
+    if (msgId && msgId !== store.data.ui?.listMessageId) {
+      await editThenDelete(chatId, msgId, confirmText);
+    } else {
+      await sendTemp(chatId, confirmText);
+    }
     return true;
   }
   if (data.startsWith('c:')) {
     const username = data.slice(2);
     const cached = store.data.ui?.pendingNames?.[username];
     const name = cached || (await fetchUserName(username)).name || username;
-    store.data.ui.pending = { username, name };
+    store.data.ui.pending = { username, name, panelChatId: chatId, panelMsgId: msgId };
     await edit(chatId, msgId, `📅 ${name}\n请直接回复数字（例如 5）表示要录几场。`, [[{ text: '✖️ 取消', callback_data: 'z' }]]);
     return true;
   }
