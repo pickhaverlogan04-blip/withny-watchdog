@@ -183,14 +183,29 @@ jobs:
           # 自证：密码正确且包完整（否则这个 artifact 等于废的）
           7z t -p"$RAW_PASSWORD" out/raw.7z | tail -2
 
-      - uses: actions/upload-artifact@v4
+      # 原始分片加密后存 Cloudflare R2（免费 10GB），不再用 GitHub artifact（只有 500MB）
+      - name: Upload raw to R2
         if: always()
-        with:
-          # 名字只带 run_id，不带主播名，避免公开仓库里泄露录谁
-          name: withny-raw-${{ github.run_id }}
-          path: out/raw.7z
-          retention-days: 30
-          if-no-files-found: warn
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          set +e
+          if [ ! -s out/raw.7z ]; then echo "no raw pack, skip"; exit 0; fi
+          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_BUCKET" ]; then
+            echo "::warning::R2 未配置（缺 R2_ACCESS_KEY_ID / R2_ACCOUNT_ID / R2_BUCKET），跳过原始分片上传"
+            exit 0
+          fi
+          KEY="withny-raw-${{ github.run_id }}.7z"
+          aws s3 cp out/raw.7z "s3://${R2_BUCKET}/${KEY}" \
+            --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" \
+            --region auto --no-progress
+          RC=$?
+          if [ $RC -ne 0 ]; then echo "::warning::R2 upload failed (rc=$RC)"; exit 0; fi
+          echo "R2 upload ok: ${KEY} ($(stat -c%s out/raw.7z) bytes)"
+          echo "R2 URL: https://${R2_BUCKET}.${R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${KEY}"
 
       - name: Upload to Telegram
         if: success() && github.event.inputs.skip_upload != '1'
