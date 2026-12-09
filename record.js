@@ -10,7 +10,7 @@
  * 音画同源：视频+音频都来自 ffmpeg 直连的 IVS HLS（-c copy），天然同步
  */
 const { chromium } = require('playwright');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -117,20 +117,19 @@ function probeAudio(file) {
     return { status: 'probe-fail' };
   }
   if (!hasAudio) return { status: 'no-audio' };
-  try {
-    execFileSync('ffmpeg', ['-hide_banner', '-i', file, '-af', 'volumedetect', '-f', 'null', '-'], {
-      encoding: 'utf8',
-      timeout: 60000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    return { status: 'unknown' };
-  } catch (e) {
-    const text = String(e.stderr || '') + String(e.stdout || '');
-    const m = text.match(/mean_volume:\s*(-?[\d.]+)/);
-    if (!m) return { status: 'unknown' }; // 探测失败 ≠ 静音，绝不动手
-    const mean = Number(m[1]);
-    return { status: mean <= -80 ? 'silent' : 'ok', mean };
-  }
+
+  // 必须用 spawnSync 读 stderr：execFileSync 在 ffmpeg 正常退出（code 0）时不抛异常，
+  // 就拿不到 volumedetect 的输出，会永远返回 unknown —— 自动修复也就永远不触发
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-i', file, '-af', 'volumedetect', '-f', 'null', '-'], {
+    encoding: 'utf8',
+    timeout: 90000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const text = String(r.stderr || '') + String(r.stdout || '');
+  const m = text.match(/mean_volume:\s*(-?[\d.]+)\s*dB/);
+  if (!m) return { status: 'unknown' }; // 探测失败 ≠ 静音，绝不动手
+  const mean = Number(m[1]);
+  return { status: mean <= -80 ? 'silent' : 'ok', mean };
 }
 
 async function tgNotify(text) {
