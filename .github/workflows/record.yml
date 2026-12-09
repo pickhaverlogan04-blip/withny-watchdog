@@ -1,0 +1,196 @@
+name: withny-record
+
+on:
+  workflow_dispatch:
+    inputs:
+      stream_uuid:
+        description: 'withny stream uuid'
+        required: true
+      streamer_username:
+        description: 'streamer username'
+        required: false
+        default: ''
+      skip_upload:
+        description: '1 = 不传 Telegram（测试用）'
+        required: false
+        default: '0'
+      max_sec:
+        description: '最长录制秒数（0 = 到直播结束）'
+        required: false
+        default: '0'
+
+concurrency:
+  # 只有一个 withny 账号 = 同一个"用户身份"，所以同一时刻只允许一个录制任务。
+  # 这不是 oto 那种一次性 refresh_token 互踢，而是：同账号多设备/IP 并发容易被风控、
+  # 且并发任务会共享同一个 cookie 会话。宁可比单场直播慢一点，也不要两场一起炸。
+  # 代价：两个主播同时开播时只能先录一场，另一场排队；等轮到时若已下播，record.js
+  # 会在开头检测到不在播并直接退出（不产生垃圾产物）。
+  group: withny-account-single
+  cancel-in-progress: false
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Cache playwright
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-chromium-Linux-v1
+
+      - name: Cache node_modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-${{ hashFiles('package.json') }}
+
+      - name: Install deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg xvfb fonts-noto-cjk fonts-noto-cjk-extra >/dev/null 2>&1 || true
+          fc-cache -f >/dev/null 2>&1 || true
+          if [ ! -d node_modules/playwright ]; then npm install --no-audit --no-fund; fi
+          if ! ls -d ~/.cache/ms-playwright/chromium-* >/dev/null 2>&1; then npx playwright install --with-deps chromium; fi
+
+      - name: Record
+        env:
+          STREAM_UUID: ${{ github.event.inputs.stream_uuid }}
+          STREAMER_USERNAME: ${{ github.event.inputs.streamer_username }}
+          MAX_SEC: ${{ github.event.inputs.max_sec }}
+          WITHNY_COOKIES: ${{ secrets.WITHNY_COOKIES }}
+          HEADFUL: '1'
+          OUT_DIR: out
+        run: |
+          set -o pipefail
+          mkdir -p out
+          xvfb-run -a --server-args="-screen 0 1440x900x24" node record.js 2>&1 | tail -400
+
+      - name: Convert
+        if: always()
+        run: |
+          set +e
+          ls -la out || true
+          # 所有 HLS 分片按顺序拼接：中断重启产生的 hls_partN.ts 也要算进去，
+          # 否则断线一次成品就只剩前半段
+          shopt -s nullglob
+          PARTS=($(ls out/hls.ts out/hls_part*.ts 2>/dev/null | sort -V))
+          HLS=""
+          if [ ${#PARTS[@]} -eq 1 ]; then
+            HLS="${PARTS[0]}"
+            echo "single hls source: $HLS"
+          elif [ ${#PARTS[@]} -gt 1 ]; then
+            cat "${PARTS[@]}" > out/hls_all.ts
+            HLS="out/hls_all.ts"
+            echo "concatenated ${#PARTS[@]} parts: ${PARTS[*]}"
+          fi
+          echo "hls source: ${HLS:-none}"
+          if [ -n "$HLS" ]; then
+            echo "--- main (clean hls, 原样 copy：视频/音频都不重编码) ---"
+            ffmpeg -hide_banner -y -i "$HLS" -c copy -movflags +faststart out/recording_main.mp4 2>&1 | tail -5
+
+            # 主画面 1280x720 + 右侧评论栏（从页面录像里 crop 出来）
+            CROP=""
+            if [ -f out/meta.json ]; then
+              CROP=$(jq -r 'if .chatCrop then "\(.chatCrop.w):\(.chatCrop.h):\(.chatCrop.x):\(.chatCrop.y)" else "" end' out/meta.json 2>/dev/null || echo "")
+            fi
+            echo "chat crop: ${CROP:-none}"
+            if [ -s out/screen.webm ] && [ -n "$CROP" ]; then
+              echo "--- with chat (HLS 主画面 + 评论栏拼接) ---"
+              ffmpeg -hide_banner -y -i "$HLS" -i out/screen.webm \
+                -filter_complex "[0:v]scale=1280:720,setsar=1[main];[1:v]crop=${CROP},scale=-2:720,setsar=1[chat];[main][chat]hstack=inputs=2,pad=1600:720:0:0:black[v]" \
+                -map "[v]" -map 0:a \
+                -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -r 30 \
+                -c:a copy -shortest -movflags +faststart out/recording_with_chat.mp4 2>&1 | tail -8
+            elif [ -s out/screen.webm ]; then
+              # 找不到评论栏就宁可不拼：整页录像 + HLS 音轨会音画错位，
+              # 直接不生成 with_chat，让上传步骤回退到 recording_main.mp4
+              echo "no chat crop -> skip with_chat (avoid A/V desync), will upload recording_main.mp4"
+            fi
+          fi
+          # 成品校验：ffprobe 读不出时长/缺流的一律判废（防"半截 mp4 也能传上去"）
+          for f in out/recording_with_chat.mp4 out/recording_main.mp4; do
+            [ -s "$f" ] || continue
+            DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$f" 2>/dev/null | cut -d. -f1)
+            VST=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_type -of csv=p=0 "$f" 2>/dev/null)
+            AST=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_type -of csv=p=0 "$f" 2>/dev/null)
+            echo "verify $f duration=${DUR:-?}s video=${VST:-none} audio=${AST:-none}"
+            if [ -z "$DUR" ] || [ "${DUR:-0}" -lt 5 ] || [ -z "$VST" ] || [ -z "$AST" ]; then
+              echo "::warning::$f invalid (duration=${DUR:-none}, video=${VST:-none}, audio=${AST:-none}), drop it"
+              rm -f "$f"
+            fi
+          done
+          ls -la out || true
+
+      - name: Volume check
+        if: always()
+        run: |
+          # 主播已经下播（排队到轮次时已结束）：正常跳过，不让 job 变红
+          if [ -f out/skipped.json ]; then
+            echo "skip: $(cat out/skipped.json)"
+            exit 0
+          fi
+          F=""
+          for f in out/recording_with_chat.mp4 out/recording_main.mp4; do
+            if [ -s "$f" ]; then F="$f"; break; fi
+          done
+          if [ -z "$F" ]; then echo "::error::no recording produced"; exit 1; fi
+          MV=$(ffmpeg -hide_banner -i "$F" -af volumedetect -f null - 2>&1 | grep -o 'mean_volume: [-0-9.]*' | head -1 | grep -o '[-0-9.]*$')
+          echo "checked=$F mean_volume=$MV"
+          if [ -z "$MV" ]; then echo "::error::cannot measure volume"; exit 1; fi
+          if awk -v v="$MV" 'BEGIN{exit !(v+0 < -80)}'; then
+            echo "::error::recording is silent ($MV dB)"
+            exit 1
+          fi
+
+      # 公开仓库里刻意不上传 artifact：artifact 匿名可下载，录像不能留在这里。
+      # 成品直接进 Telegram 私有群；代价是无法再从 artifact 取原始分片补救。
+
+      - name: Upload to Telegram
+        if: success() && github.event.inputs.skip_upload != '1'
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          FILE=""
+          if [ -s out/recording_with_chat.mp4 ]; then FILE=out/recording_with_chat.mp4; else FILE=out/recording_main.mp4; fi
+          if [ ! -s "$FILE" ]; then echo "no video, skip"; exit 0; fi
+          SIZE=$(stat -c%s "$FILE"); echo "upload $FILE ($SIZE bytes)"
+          # 上传前最后一道：时长必须读得出来（防 ffmpeg 被 kill 产生的半截文件）
+          PRE_DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$FILE" | cut -d. -f1)
+          if [ -z "$PRE_DUR" ] || [ "${PRE_DUR:-0}" -lt 5 ]; then
+            echo "::error::refuse to upload unreadable/short file (duration=${PRE_DUR:-none})"
+            exit 1
+          fi
+
+          META=out/meta.json
+          NAME=$(jq -r '.name // .username // ""' $META 2>/dev/null || echo "")
+          TITLE=$(jq -r '.title // ""' $META 2>/dev/null || echo "")
+          DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          CAP="#${NAME} | ${TITLE} | ${DATE}"
+
+          DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$FILE" | cut -d. -f1)
+          THUMB=/tmp/thumb.jpg
+          ffmpeg -y -hide_banner -loglevel error -ss "$((DUR/2))" -i "$FILE" -frames:v 1 -vf "scale=320:320:force_original_aspect_ratio=decrease" -q:v 3 "$THUMB" 2>/dev/null || true
+
+          mkdir -p /tmp/tgdata && chmod 777 /tmp/tgdata
+          docker run -d --name tgapi -p 8081:8081 -v /tmp/tgdata:/var/lib/telegram-bot-api \
+            -e TELEGRAM_API_ID=2040 -e TELEGRAM_API_HASH=b18441a1ff607e10a989891a5462e627 \
+            aiogram/telegram-bot-api:latest --local
+          for i in $(seq 1 40); do curl -s --max-time 3 -o /dev/null http://127.0.0.1:8081/ && break; sleep 2; done
+
+          W=$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$FILE")
+          H=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$FILE")
+          THUMB_ARG=""; [ -s "$THUMB" ] && THUMB_ARG="-F thumbnail=@${THUMB}"
+          RESP=$(curl -sf --max-time 1800 -X POST "http://127.0.0.1:8081/bot${TG_BOT_TOKEN}/sendVideo" \
+            -F "chat_id=${TG_CHAT}" -F "video=@${FILE}" -F "caption=${CAP}" $THUMB_ARG \
+            -F "duration=${DUR:-0}" -F "width=${W:-1280}" -F "height=${H:-720}" -F "supports_streaming=true")
+          echo "$RESP" | jq -e '.ok == true' >/dev/null
+          echo "TELEGRAM OK"
