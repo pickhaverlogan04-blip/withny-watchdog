@@ -287,12 +287,16 @@ async function handleCallback(store, cq) {
     return false;
   }
   if (data === 'b' || data === 'r') {
+    // 记录 msgId 与当前清单 id，便于排查"点了没反应"（用户可能点在旧消息上）
+    ui.events = [...(ui.events || []), { cb: data, msgId, listId: ui.listMessageId }].slice(-10);
     // 「返回清单」只对置顶那条清单消息生效；如果点的是旧面板残留，直接删掉它，
     // 否则它会被 edit 成一条新的「录制清单」，导致群里出现第二条
     if (msgId !== store.data.ui?.listMessageId) {
+      log('refresh clicked on stale message, deleting it:', msgId, 'listId:', ui.listMessageId);
       await delMsg(chatId, msgId).catch(() => {});
       ui.view = 'list';
       ui.lastListText = null;
+      ui.lastEditAt = 0; // 绕过节流，立刻刷新真正的清单
       await refreshList(store);
       return true;
     }
