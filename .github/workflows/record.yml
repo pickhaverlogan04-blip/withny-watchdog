@@ -54,7 +54,7 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y ffmpeg xvfb fonts-noto-cjk fonts-noto-cjk-extra >/dev/null 2>&1 || true
+          sudo apt-get install -y ffmpeg xvfb fonts-noto-cjk fonts-noto-cjk-extra p7zip-full >/dev/null 2>&1 || true
           fc-cache -f >/dev/null 2>&1 || true
           if [ ! -d node_modules/playwright ]; then npm install --no-audit --no-fund; fi
           if ! ls -d ~/.cache/ms-playwright/chromium-* >/dev/null 2>&1; then npx playwright install --with-deps chromium; fi
@@ -149,8 +149,32 @@ jobs:
             exit 1
           fi
 
-      # 公开仓库里刻意不上传 artifact：artifact 匿名可下载，录像不能留在这里。
-      # 成品直接进 Telegram 私有群；代价是无法再从 artifact 取原始分片补救。
+      # 公开仓库里 artifact 匿名可下载，所以这里只放「加密包」：
+      # 陌生人能下到 raw.7z，但没有密码打不开。原始分片仍在，可事后补救。
+      - name: Pack raw (encrypted)
+        if: always()
+        env:
+          RAW_PASSWORD: ${{ secrets.RAW_PASSWORD }}
+        run: |
+          set +e
+          shopt -s nullglob
+          FILES=()
+          for f in out/hls*.ts out/screen.webm out/meta.json out/page-shot.png out/recording_with_chat.mp4 out/recording_main.mp4; do
+            [ -s "$f" ] && FILES+=("$f")
+          done
+          if [ ${#FILES[@]} -eq 0 ]; then echo "nothing to pack"; exit 0; fi
+          if [ -z "$RAW_PASSWORD" ]; then echo "::error::RAW_PASSWORD secret not set"; exit 1; fi
+          7z a -p"$RAW_PASSWORD" -mhe=on -mx=1 out/raw.7z "${FILES[@]}" > /dev/null
+          echo "packed: $(stat -c%s out/raw.7z) bytes, ${#FILES[@]} files"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          # 名字只带 run_id，不带主播名，避免公开仓库里泄露录谁
+          name: withny-raw-${{ github.run_id }}
+          path: out/raw.7z
+          retention-days: 30
+          if-no-files-found: warn
 
       - name: Upload to Telegram
         if: success() && github.event.inputs.skip_upload != '1'
