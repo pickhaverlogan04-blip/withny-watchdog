@@ -378,7 +378,16 @@ async function handleCallback(store, cq) {
     // 幂等：已经请求过就不要再重复发消息、也不要重复写
     if (act.stopping || store.data.ui?.stop?.uuid === act.uuid) {
       log('stop already requested, ignore duplicate');
-      return false;
+      // 仍要补标 stopping 并刷新清单，否则清单会一直显示「正在录制」、按钮也一直可点
+      if (!act.stopping) {
+        act.stopping = true;
+        changed = true;
+        ui.view = 'list';
+        ui.lastListText = null;
+        ui.lastEditAt = 0;
+        await refreshList(store);
+      }
+      return changed;
     }
     // 只写停止标记：record.js 检测到后会正常收尾，转码和传群照常执行，不丢已录内容
     store.data.ui.stop = { uuid: act.uuid, username, at: Date.now() };
