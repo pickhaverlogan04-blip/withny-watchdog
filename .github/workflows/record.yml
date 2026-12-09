@@ -98,7 +98,8 @@ jobs:
           echo "hls source: ${HLS:-none}"
           if [ -n "$HLS" ]; then
             echo "--- main (clean hls, 原样 copy：视频/音频都不重编码) ---"
-            ffmpeg -hide_banner -y -i "$HLS" -c copy -movflags +faststart out/recording_main.mp4 2>&1 | tail -5
+            # 断流重连会把多个分片拼起来，PTS 会跳，+genpts 让容器时间轴连续
+            ffmpeg -hide_banner -y -fflags +genpts -i "$HLS" -c copy -movflags +faststart out/recording_main.mp4 2>&1 | tail -5
 
             # 主画面 1280x720 + 右侧评论栏（从页面录像里 crop 出来）
             CROP=""
