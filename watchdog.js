@@ -99,8 +99,11 @@ async function fetchT(url, opts = {}, ms = 20000) {
   }
 }
 
+const tgStats = { lastMs: 0, maxMs: 0, samples: [] };
+
 async function tg(method, body) {
   if (!TG_TOKEN) return { ok: false, description: 'no token' };
+  const t0 = Date.now();
   try {
     const r = await fetchT(`https://api.telegram.org/bot${TG_TOKEN}/${method}`, {
       method: 'POST',
@@ -110,6 +113,12 @@ async function tg(method, body) {
     return await r.json().catch(() => ({ ok: r.ok }));
   } catch (e) {
     return { ok: false, description: e.message };
+  } finally {
+    const ms = Date.now() - t0;
+    tgStats.lastMs = ms;
+    if (ms > tgStats.maxMs) tgStats.maxMs = ms;
+    tgStats.samples.push({ m: method, ms });
+    if (tgStats.samples.length > 20) tgStats.samples.shift();
   }
 }
 
@@ -441,8 +450,11 @@ async function processUpdate(store, u) {
     log('handle update failed:', e.message);
   }
   const ms = Date.now() - t0;
+  // 记录每一次交互耗时和 Telegram 请求样本，便于定位"慢"到底慢在哪一段
+  store.data.ui = store.data.ui || {};
+  store.data.ui.lastMs = ms;
+  store.data.ui.tgSamples = tgStats.samples.slice(-8);
   if (ms > 800) {
-    store.data.ui = store.data.ui || {};
     store.data.ui.events = [...(store.data.ui.events || []), { kind: u.callback_query ? 'cb' : 'msg', ms }].slice(-10);
     log('slow update:', ms + 'ms');
   }
