@@ -113,14 +113,21 @@ async function alert(text) {
 async function refreshList(store) {
   if (!TG_TOKEN || !TG_CHAT) return false;
   const ui = store.data.ui || (store.data.ui = {});
+  // 用户正在看管理页/确认页时不要抢同一个消息，否则会被立刻刷回清单
+  if (ui.view && ui.view !== 'list') return false;
+
   const { text, keyboard } = renderList(store.data.tasks, store.data.active, Date.now());
   const kb = keyboard.length ? { inline_keyboard: keyboard } : undefined;
+
+  // 内容没变就不 edit（"已录 X 分钟"按分钟变，不会每轮都发请求）
+  if (ui.listMessageId && ui.listChatId && ui.lastListText === text) return false;
 
   if (!ui.listChatId || !ui.listMessageId) {
     const m = await send(TG_CHAT, text, keyboard);
     if (!m.ok) { log('create list failed:', m.description); return false; }
     ui.listChatId = TG_CHAT;
     ui.listMessageId = m.result.message_id;
+    ui.lastListText = text;
     await tg('pinChatMessage', { chat_id: TG_CHAT, message_id: ui.listMessageId, disable_notification: true });
     log('list created & pinned');
     return true;
@@ -132,8 +139,8 @@ async function refreshList(store) {
     ...(kb ? { reply_markup: kb } : { reply_markup: { inline_keyboard: [] } }),
     disable_web_page_preview: true,
   });
-  if (e.ok) return false;
-  if (/not modified/i.test(e.description || '')) return false;
+  if (e.ok) { ui.lastListText = text; return false; }
+  if (/not modified/i.test(e.description || '')) { ui.lastListText = text; return false; }
   if (/not found|message to edit|MESSAGE_ID_INVALID/i.test(e.description || '')) {
     log('list message gone, recreate');
     ui.listMessageId = null;
@@ -185,6 +192,8 @@ async function handleCallback(store, cq) {
   const data = cq.data || '';
   const chatId = cq.message?.chat?.id;
   const msgId = cq.message?.message_id;
+  const ui = store.data.ui || (store.data.ui = {});
+  log('callback:', data);
   await answer(cq.id);
   let changed = false;
 
@@ -193,37 +202,44 @@ async function handleCallback(store, cq) {
     return false;
   }
   if (data === 'b' || data === 'r') {
+    ui.view = 'list';
     const r = renderList(store.data.tasks, store.data.active, Date.now());
+    ui.lastListText = r.text;
     await edit(chatId, msgId, r.text, r.keyboard);
-    return false;
+    return true;
   }
   if (data === 'm') {
+    ui.view = 'manage';
     const r = renderManage(store.data.tasks, store.data.active, Date.now());
-    store.data.ui.manageOrder = (r.ordered || []).map(([u]) => u);
+    ui.manageOrder = (r.ordered || []).map(([u]) => u);
     await edit(chatId, msgId, r.text, r.keyboard);
-    return true; // 需要落盘 manageOrder
+    return true;
   }
   if (data.startsWith('d:')) {
     const i = Number(data.slice(2));
-    const order = store.data.ui.manageOrder || [];
+    const order = ui.manageOrder || [];
     const username = order[i];
     const t = username ? store.data.tasks[username] : null;
     if (!t) {
+      ui.view = 'manage';
       const r = renderManage(store.data.tasks, store.data.active, Date.now());
       await edit(chatId, msgId, r.text, r.keyboard);
       return false;
     }
+    ui.view = 'confirm';
     const c = renderConfirm(username, t.name);
     await edit(chatId, msgId, c.text, c.keyboard);
-    return false;
+    return true;
   }
   if (data.startsWith('x:')) {
     const username = data.slice(2);
     const t = store.data.tasks[username];
     delete store.data.tasks[username];
     delete store.data.active[username];
+    ui.view = 'list';
     changed = true;
     await edit(chatId, msgId, `🗑 已删除「${t?.name || username}」`, [[{ text: '🔙 返回清单', callback_data: 'b' }]]);
+    ui.lastListText = null;
     await refreshList(store);
     return true;
   }
