@@ -89,11 +89,13 @@ function fmtDuration(ms) {
  */
 function renderList(tasks, active, now = Date.now()) {
   const recording = [];
+  const uploading = [];
   const forever = [];
   const temp = [];
   for (const [username, t] of Object.entries(tasks)) {
     const act = active[username];
-    if (act) recording.push({ username, t, since: act.since || now, title: act.title || '' });
+    if (act && act.phase === 'uploading') uploading.push({ username, t, since: act.endedAt || now, title: act.title || '' });
+    else if (act) recording.push({ username, t, since: act.since || now, title: act.title || '' });
     else if (t.type === 'forever') forever.push({ username, t });
     else temp.push({ username, t });
   }
@@ -120,6 +122,10 @@ function renderList(tasks, active, now = Date.now()) {
     const name = x.t.name || x.username;
     const dur = `已录 ${fmtDuration(now - x.since)}`;
     return x.title ? `${name} · ${x.title} · ${dur}` : `${name} · ${dur}`;
+  });
+  add(uploading, `📤 上传中 ${uploading.length}`, (x) => {
+    const name = x.t.name || x.username;
+    return `录制完成，正在传群… · ${name}`;
   });
   add(forever, `♾️ 长期 ${forever.length}`, (x) => `${x.t.name || x.username}${x.t.skipNext ? '（下一场跳过）' : ''}`);
   add(temp, `⏰ 临时 ${temp.length}`, (x) => `${x.t.name || x.username} · 剩 ${x.t.remain} 场${x.t.skipNext ? '（下一场跳过）' : ''}`);
