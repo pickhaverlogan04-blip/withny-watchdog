@@ -516,6 +516,26 @@ async function main() {
   while (Date.now() - started < JOB_MINUTES * 60 * 1000) {
     round++;
 
+    // 每 12 轮（约 5 分钟）重新读一次 tasks.json：
+    // 文件可能被外部改动（手动修数据、另一个实例、用户直接编辑仓库），
+    // 只在启动时读一次会导致改了配置不生效
+    if (round > 1 && round % 12 === 1) {
+      try {
+        const fresh = new Store(REPO, PAT, REF);
+        await fresh.load();
+        const freshTasks = Object.keys(fresh.data.tasks);
+        const memTasks = Object.keys(store.data.tasks);
+        const diff = freshTasks.length !== memTasks.length || freshTasks.some((k) => !store.data.tasks[k] || JSON.stringify(fresh.data.tasks[k]) !== JSON.stringify(store.data.tasks[k]));
+        if (diff) {
+          log('tasks.json changed externally, reload');
+          store.data.tasks = fresh.data.tasks;
+          store.sha = fresh.sha;
+        }
+      } catch (e) {
+        log('reload tasks failed:', e.message);
+      }
+    }
+
     if (round % AUTH_CHECK_EVERY === 0) {
       const st = await checkAuth();
       log('auth probe:', st);
