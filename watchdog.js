@@ -159,21 +159,32 @@ async function refreshList(store) {
     log('list created & pinned');
     return true;
   }
-  const e = await tg('editMessageText', {
-    chat_id: ui.listChatId,
-    message_id: ui.listMessageId,
-    text,
-    ...(kb ? { reply_markup: kb } : { reply_markup: { inline_keyboard: [] } }),
-    disable_web_page_preview: true,
-  });
-  if (e.ok) { ui.lastListText = text; return false; }
-  if (/not modified/i.test(e.description || '')) { ui.lastListText = text; return false; }
-  if (/not found|message to edit|MESSAGE_ID_INVALID/i.test(e.description || '')) {
-    log('list message gone, recreate');
-    ui.listMessageId = null;
-    return refreshList(store);
+
+  // 限流（Too Many Requests）时重试几次：加任务后清单必须立刻变，不能等主循环
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const e = await tg('editMessageText', {
+      chat_id: ui.listChatId,
+      message_id: ui.listMessageId,
+      text,
+      ...(kb ? { reply_markup: kb } : { reply_markup: { inline_keyboard: [] } }),
+      disable_web_page_preview: true,
+    });
+    if (e.ok) { ui.lastListText = text; return false; }
+    if (/not modified/i.test(e.description || '')) { ui.lastListText = text; return false; }
+    if (/not found|message to edit|MESSAGE_ID_INVALID/i.test(e.description || '')) {
+      log('list message gone, recreate');
+      ui.listMessageId = null;
+      return refreshList(store);
+    }
+    if (/retry after|too many requests|flood/i.test(e.description || '')) {
+      log('edit list rate-limited, retry', attempt + 1);
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+      continue;
+    }
+    log('edit list failed:', e.description);
+    return false;
   }
-  log('edit list failed:', e.description);
+  log('edit list gave up (rate limited)');
   return false;
 }
 
@@ -202,7 +213,10 @@ async function handleMessage(store, msg) {
     delete store.data.ui.pending;
     if (pc && pm) await delMsg(pc, pm).catch(() => {});
     if (isGroup) await delMsg(chatId, msg.message_id);
-    if (changed) await refreshList(store);
+    if (changed) {
+      store.data.ui.view = 'list';
+      await refreshList(store);
+    }
     return true;
   }
 
@@ -311,8 +325,9 @@ async function handleCallback(store, cq) {
       confirmText = `✅ ${name} — 录 ${n} 场`;
     }
     changed = true;
+    // 加任务后把视图拉回清单，否则之前停在管理页会让 refreshList 跳过、清单看起来没刷新
+    ui.view = 'list';
     await refreshList(store);
-    // 面板消息收尾：确认一下然后自己消失，不留「返回清单」按钮（否则会变成第二条清单）
     if (msgId && msgId !== store.data.ui?.listMessageId) {
       await editThenDelete(chatId, msgId, confirmText);
     } else {
