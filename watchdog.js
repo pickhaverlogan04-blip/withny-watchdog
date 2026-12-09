@@ -268,6 +268,7 @@ async function handleCallback(store, cq) {
     if (d === 'b') return '返回清单';
     if (d === 'z') return '已取消';
     if (d.startsWith('d:')) return '查看这项';
+    if (d.startsWith('del:')) return '确认删除？';
     if (d.startsWith('x:')) return '正在删除…';
     if (d.startsWith('a:')) return '处理中…';
     if (d.startsWith('c:')) return '请输入场次';
@@ -334,6 +335,18 @@ async function handleCallback(store, cq) {
     await refreshList(store);
     return true;
   }
+  if (data.startsWith('del:')) {
+    const username = data.slice(4);
+    const t = store.data.tasks[username];
+    if (!t) {
+      await edit(chatId, msgId, `没有「${username}」的录制任务`, [[{ text: '✖️ 关闭', callback_data: 'z' }]]);
+      return false;
+    }
+    // 删除要二次确认，防误点
+    const c = renderConfirm(username, t.name);
+    await edit(chatId, msgId, c.text, c.keyboard);
+    return false;
+  }
   if (data.startsWith('a:')) {
     const [, username, kind] = data.split(':');
     // 名字优先用发链接时查到的（存在 ui.pendingNames），避免再查一次失败后回退成 id
@@ -346,11 +359,12 @@ async function handleCallback(store, cq) {
       confirmText = `✅ ${name} — 长期录制（每场都录）`;
     } else if (kind === 's') {
       store.data.tasks[username] = { type: 'limited', remain: old.remain || 1, skipNext: true, name, addedAt: old.addedAt || new Date().toISOString() };
-      confirmText = `⏭️ ${name} — 本场不录，下一场开始录`;
+      confirmText = `⏭️ ${name} — 跳过本场，从下一场开始录`;
     } else {
       const n = Number(kind) || 1;
       store.data.tasks[username] = { type: 'limited', remain: n, skipNext: false, name, addedAt: old.addedAt || new Date().toISOString() };
-      confirmText = `✅ ${name} — 录 ${n} 场`;
+      const label = n === 1 ? '录本场' : n === 2 ? '录本场+下一场（共 2 场）' : `录 ${n} 场`;
+      confirmText = `✅ ${name} — ${label}`;
     }
     changed = true;
     // 先把用户点的那条消息变成确认（立即反馈），再刷新置顶清单
