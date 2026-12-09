@@ -175,6 +175,9 @@ async function refreshList(store) {
 
   // 限流（Too Many Requests）时重试几次：加任务后清单必须立刻变，不能等主循环
   for (let attempt = 0; attempt < 3; attempt++) {
+    // 距上次编辑不到 1.5 秒就跳过（Telegram 同消息 edit 限流约 1 次/秒），下一轮再刷
+    if (Date.now() - (ui.lastEditAt || 0) < 1500) return false;
+    ui.lastEditAt = Date.now();
     const e = await tg('editMessageText', {
       chat_id: ui.listChatId,
       message_id: ui.listMessageId,
@@ -274,8 +277,8 @@ async function handleCallback(store, cq) {
     if (d.startsWith('c:')) return '请输入场次';
     return undefined;
   };
-  // 先应答（按钮转圈立刻停 + 弹提示），再干活
-  await answer(cq.id, toastOf(data));
+  // 先应答（按钮转圈立刻停 + 弹提示），再干活。answer 并发发起不阻塞后续请求
+  const answerP = answer(cq.id, toastOf(data)).catch(() => {});
   ui.events = [...(ui.events || []), { cb: data, got: new Date(t0).toISOString() }].slice(-10);
   let changed = false;
 
@@ -293,6 +296,12 @@ async function handleCallback(store, cq) {
       await refreshList(store);
       return true;
     }
+    // 节流：Telegram 对同一消息的 edit 约 1 次/秒，连点会吃 429 退避重试（实测 3.7 秒）。
+    // 1.5 秒内的重复点击只给 toast，不再 edit —— 反正内容也没变
+    if (Date.now() - (ui.lastEditAt || 0) < 1500) {
+      return false;
+    }
+    ui.lastEditAt = Date.now();
     ui.view = 'list';
     const r = renderList(store.data.tasks, store.data.active, Date.now());
     ui.lastListText = r.text;
