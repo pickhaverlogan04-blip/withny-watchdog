@@ -243,14 +243,9 @@ async function gh(pathname, opts = {}) {
 }
 
 async function dispatch(stream) {
-  const body = {
-    ref: REF,
-    inputs: {
-      stream_uuid: stream.uuid,
-      streamer_username: stream.cast?.user?.username || '',
-    },
-  };
-  // 公开仓库日志是公开的：只打 uuid 前缀，不带主播名/标题
+  // 只传 uuid：workflow_dispatch 的 inputs 在公开仓库里是可见的，
+  // 传 username 等于把"录谁"印在 run 页面上；uuid 不查 API 认不出是谁
+  const body = { ref: REF, inputs: { stream_uuid: stream.uuid } };
   const r = await gh(`/repos/${RECORD_REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
     method: 'POST',
     body: JSON.stringify(body),
