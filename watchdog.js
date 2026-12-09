@@ -677,33 +677,58 @@ async function main() {
         }
       }
 
-      // 上传完成检测：标记为 uploading 且已经等了 60 秒以上、同时没有任何 record run 在跑，才算传完
+      // 上传阶段检测：查后台 run 正在跑哪一步，清单上显示真实阶段（而不是笼统的"上传中"）
       const uploadingNow = Object.keys(store.data.active).filter((u) => store.data.active[u].phase === 'uploading');
       if (uploadingNow.length) {
-        const oldEnough = uploadingNow.filter((u) => Date.now() - (store.data.active[u].endedAt || 0) > 60000);
-        if (oldEnough.length) {
-          try {
-            const rr = await fetchT(
-              `${GH_API}/repos/${RECORD_REPO}/actions/workflows/${encodeURIComponent(WORKFLOW)}/runs?status=in_progress&per_page=10`,
+        try {
+          const rr = await fetchT(
+            `${GH_API}/repos/${RECORD_REPO}/actions/workflows/${encodeURIComponent(WORKFLOW)}/runs?status=in_progress&per_page=5`,
+            { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${PAT}`, 'user-agent': 'withny-watchdog' } },
+            15000,
+          );
+          const jj = await rr.json();
+          const runs = jj.workflow_runs || [];
+          if (runs.length === 0) {
+            // 后台 run 全部结束：等至少 60 秒再收尾，避免刚结束的抖动
+            const oldEnough = uploadingNow.filter((u) => Date.now() - (store.data.active[u].endedAt || 0) > 60000);
+            for (const u of oldEnough) {
+              const t = store.data.tasks[u];
+              delete store.data.active[u];
+              if (t && t.type === 'limited') {
+                t.remain -= 1;
+                if (t.remain <= 0) delete store.data.tasks[u];
+              }
+              log('upload finished, task closed:', t?.name || u);
+            }
+            if (oldEnough.length) changed = true;
+          } else {
+            // 有 run 在跑：取它当前 in_progress 的步骤名做展示
+            const run = runs[0];
+            const jr = await fetchT(
+              `${GH_API}/repos/${RECORD_REPO}/actions/runs/${run.id}/jobs`,
               { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${PAT}`, 'user-agent': 'withny-watchdog' } },
               15000,
             );
-            const jj = await rr.json();
-            if ((jj.workflow_runs || []).length === 0) {
-              for (const u of oldEnough) {
-                const t = store.data.tasks[u];
-                delete store.data.active[u];
-                if (t && t.type === 'limited') {
-                  t.remain -= 1;
-                  if (t.remain <= 0) delete store.data.tasks[u];
-                }
-                log('upload finished, task closed:', t?.name || u);
+            const jbj = await jr.json();
+            const steps = ((jbj.jobs || [])[0] || {}).steps || [];
+            const cur = steps.find((s) => s.status === 'in_progress');
+            const PHASE = {
+              Record: '等待主播下播确认',
+              Convert: '转码中',
+              'Volume check': '音量检查',
+              'Pack raw': '打包中',
+              'Upload to Telegram': '正在上传到群',
+            };
+            const phaseText = cur ? PHASE[cur.name] || cur.name : '处理中';
+            for (const u of uploadingNow) {
+              if (store.data.active[u].phaseText !== phaseText) {
+                store.data.active[u].phaseText = phaseText;
+                changed = true;
               }
-              changed = true;
             }
-          } catch (e) {
-            log('upload state check failed:', e.message);
           }
+        } catch (e) {
+          log('upload phase check failed:', e.message);
         }
       }
 
