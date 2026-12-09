@@ -103,7 +103,7 @@ function renderList(tasks, active, now = Date.now()) {
   forever.sort((a, b) => String(a.t.name || a.username).localeCompare(String(b.t.name || b.username), 'ja'));
   temp.sort((a, b) => (b.t.remain || 0) - (a.t.remain || 0));
 
-  const total = recording.length + forever.length + temp.length;
+  const total = recording.length + uploading.length + forever.length + temp.length;
   if (total === 0) {
     return { text: '📋 录制清单\n\n（空）\n\n私聊发主播链接即可添加任务。', keyboard: [] };
   }
@@ -130,10 +130,13 @@ function renderList(tasks, active, now = Date.now()) {
   add(forever, `♾️ 长期 ${forever.length}`, (x) => `${x.t.name || x.username}${x.t.skipNext ? '（下一场跳过）' : ''}`);
   add(temp, `⏰ 临时 ${temp.length}`, (x) => `${x.t.name || x.username} · 剩 ${x.t.remain} 场${x.t.skipNext ? '（下一场跳过）' : ''}`);
 
-  return {
-    text: lines.join('\n'),
-    keyboard: [[{ text: '⚙️ 管理', callback_data: 'm' }, { text: '🔄 刷新', callback_data: 'r' }]],
-  };
+  const keyboard = [[{ text: '⚙️ 管理', callback_data: 'm' }, { text: '🔄 刷新', callback_data: 'r' }]];
+  // 正在录的那一场可以单独「结束录制」：只停这一场，已录内容照常转码上传
+  if (recording.length > 0) {
+    const x = recording[0];
+    keyboard.push([{ text: `⏹ 结束录制（${x.t.name || x.username}）`, callback_data: `stop:${x.username}` }]);
+  }
+  return { text: lines.join('\n'), keyboard };
 }
 
 /** 管理页：列出所有任务（编号），点编号进入删除确认 */
