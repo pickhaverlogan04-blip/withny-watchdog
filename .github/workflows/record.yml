@@ -165,46 +165,31 @@ jobs:
 
       # 公开仓库里 artifact 匿名可下载，所以这里只放「加密包」：
       # 陌生人能下到 raw.7z，但没有密码打不开。原始分片仍在，可事后补救。
-      - name: Pack raw (encrypted)
+      # 公开仓库直接放成品，不加密。上传前先删掉旧 artifact，避免 500MB 额度被历史场次占满
+      - name: Cleanup old artifacts
         if: always()
         env:
-          RAW_PASSWORD: ${{ secrets.RAW_PASSWORD }}
+          GH_PAT: ${{ secrets.GH_PAT }}
         run: |
           set +e
-          shopt -s nullglob
-          FILES=()
-          for f in out/hls*.ts out/screen.webm out/meta.json out/page-shot.png out/recording_with_chat.mp4 out/recording_main.mp4; do
-            [ -s "$f" ] && FILES+=("$f")
+          [ -z "$GH_PAT" ] && { echo "no pat, skip cleanup"; exit 0; }
+          IDS=$(curl -s -H "Authorization: Bearer $GH_PAT" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/pickhaverlogan04-blip/withny-watchdog/actions/artifacts?per_page=100" | jq -r '.artifacts[]?.id')
+          for id in $IDS; do
+            curl -s -X DELETE -H "Authorization: Bearer $GH_PAT" "https://api.github.com/repos/pickhaverlogan04-blip/withny-watchdog/actions/artifacts/$id"
+            echo "deleted artifact $id"
           done
-          if [ ${#FILES[@]} -eq 0 ]; then echo "nothing to pack"; exit 0; fi
-          if [ -z "$RAW_PASSWORD" ]; then echo "::error::RAW_PASSWORD secret not set"; exit 1; fi
-          7z a -p"$RAW_PASSWORD" -mhe=on -mx=1 out/raw.7z "${FILES[@]}" > /dev/null
-          echo "packed: $(stat -c%s out/raw.7z) bytes, ${#FILES[@]} files"
-          # 自证：密码正确且包完整（否则这个 artifact 等于废的）
-          7z t -p"$RAW_PASSWORD" out/raw.7z | tail -2
 
-      # 原始分片加密后存 Backblaze B2（免费 10GB，S3 兼容），不再用 GitHub artifact（只有 500MB）
-      - name: Upload raw to B2
+      - uses: actions/upload-artifact@v4
         if: always()
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.B2_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_APP_KEY }}
-          B2_BUCKET: ${{ secrets.B2_BUCKET }}
-          B2_REGION: ${{ secrets.B2_REGION }}
-        run: |
-          set +e
-          if [ ! -s out/raw.7z ]; then echo "no raw pack, skip"; exit 0; fi
-          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$B2_BUCKET" ] || [ -z "$B2_REGION" ]; then
-            echo "::warning::B2 未配置（缺 B2_KEY_ID / B2_BUCKET / B2_REGION），跳过原始分片上传"
-            exit 0
-          fi
-          KEY="withny/withny-raw-${{ github.run_id }}.7z"
-          aws s3 cp out/raw.7z "s3://${B2_BUCKET}/${KEY}" \
-            --endpoint-url "https://s3.${B2_REGION}.backblazeb2.com" \
-            --region "${B2_REGION}" --no-progress
-          RC=$?
-          if [ $RC -ne 0 ]; then echo "::warning::B2 upload failed (rc=$RC)"; exit 0; fi
-          echo "B2 upload ok: ${KEY} ($(stat -c%s out/raw.7z) bytes)"
+        with:
+          name: withny-${{ github.run_id }}
+          path: |
+            out/recording_main.mp4
+            out/meta.json
+            out/page-shot.png
+          retention-days: 3
+          if-no-files-found: warn
 
       - name: Upload to Telegram
         if: success() && github.event.inputs.skip_upload != '1'
