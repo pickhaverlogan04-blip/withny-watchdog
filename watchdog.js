@@ -259,8 +259,11 @@ async function handleCallback(store, cq) {
   const chatId = cq.message?.chat?.id;
   const msgId = cq.message?.message_id;
   const ui = store.data.ui || (store.data.ui = {});
+  const t0 = Date.now();
   log('callback:', data);
+  // 先应答（按钮转圈立刻停），再干活
   await answer(cq.id);
+  ui.events = [...(ui.events || []), { cb: data, got: new Date(t0).toISOString() }].slice(-10);
   let changed = false;
 
   if (data === 'z') {
@@ -338,14 +341,15 @@ async function handleCallback(store, cq) {
       confirmText = `✅ ${name} — 录 ${n} 场`;
     }
     changed = true;
-    // 加任务后把视图拉回清单，否则之前停在管理页会让 refreshList 跳过、清单看起来没刷新
-    ui.view = 'list';
-    await refreshList(store);
+    // 先把用户点的那条消息变成确认（立即反馈），再刷新置顶清单
     if (msgId && msgId !== store.data.ui?.listMessageId) {
       await editThenDelete(chatId, msgId, confirmText);
     } else {
       await sendTemp(chatId, confirmText);
     }
+    ui.view = 'list';
+    await refreshList(store);
+    ui.events = [...(ui.events || []), { cb: data, ms: Date.now() - t0 }].slice(-10);
     return true;
   }
   if (data.startsWith('c:')) {
@@ -359,19 +363,26 @@ async function handleCallback(store, cq) {
   return false;
 }
 
-/** 处理单条 update */
+/** 处理单条 update（记录耗时，便于排查"按钮卡"） */
 async function processUpdate(store, u) {
+  const t0 = Date.now();
+  let changed = false;
   try {
     if (u.callback_query) {
-      return await handleCallback(store, u.callback_query);
-    }
-    if (u.message || u.channel_post) {
-      return await handleMessage(store, u.message || u.channel_post);
+      changed = await handleCallback(store, u.callback_query);
+    } else if (u.message || u.channel_post) {
+      changed = await handleMessage(store, u.message || u.channel_post);
     }
   } catch (e) {
     log('handle update failed:', e.message);
   }
-  return false;
+  const ms = Date.now() - t0;
+  if (ms > 800) {
+    store.data.ui = store.data.ui || {};
+    store.data.ui.events = [...(store.data.ui.events || []), { kind: u.callback_query ? 'cb' : 'msg', ms }].slice(-10);
+    log('slow update:', ms + 'ms');
+  }
+  return changed;
 }
 
 /**
