@@ -50,11 +50,12 @@ async function fetchUserName(username) {
       headers: { 'user-agent': UA, accept: 'application/json' },
       signal: AbortSignal.timeout(15000),
     });
-    if (r.status !== 200) return '';
+    if (r.status === 404) return { name: '', notFound: true };
+    if (r.status !== 200) return { name: '' };
     const j = await r.json();
-    return j.name || '';
+    return { name: j.name || '' };
   } catch {
-    return '';
+    return { name: '' };
   }
 }
 
@@ -179,8 +180,14 @@ async function handleMessage(store, msg) {
   const username = parseTarget(text);
   if (!username) return false;
   const key = username.toLowerCase();
-  const name = await fetchUserName(username);
-  const panel = renderChoice(name, key);
+  const info = await fetchUserName(username);
+  if (info.notFound) {
+    await send(chatId, `⚠️ withny 上找不到「${key}」这个主播（404）。\n链接可能有误，或者这个主播已经注销/改名。`);
+    if (isGroup) await delMsg(chatId, msg.message_id);
+    return false;
+  }
+  const name = info.name || '';
+  const panel = renderChoice(name || key, key);
   const m = await send(chatId, panel.text, panel.keyboard);
   log('choice panel sent for', key, m.ok);
   // 群里把用户发的那条链接删掉，保持频道干净
@@ -245,7 +252,7 @@ async function handleCallback(store, cq) {
   }
   if (data.startsWith('a:')) {
     const [, username, kind] = data.split(':');
-    const name = (await fetchUserName(username)) || store.data.tasks[username]?.name || username;
+    const name = (await fetchUserName(username)).name || store.data.tasks[username]?.name || username;
     const old = store.data.tasks[username] || {};
     if (kind === 'f') {
       store.data.tasks[username] = { type: 'forever', remain: 0, skipNext: false, name, addedAt: old.addedAt || new Date().toISOString() };
@@ -264,7 +271,7 @@ async function handleCallback(store, cq) {
   }
   if (data.startsWith('c:')) {
     const username = data.slice(2);
-    const name = (await fetchUserName(username)) || username;
+    const name = (await fetchUserName(username)).name || username;
     store.data.ui.pending = { username, name };
     await edit(chatId, msgId, `📅 ${name}\n请直接回复数字（例如 5）表示要录几场。`, [[{ text: '✖️ 取消', callback_data: 'z' }]]);
     return true;
@@ -371,7 +378,7 @@ async function main() {
 
   if (!Object.keys(store.data.tasks).length && SEED_STREAMERS.length) {
     for (const u of SEED_STREAMERS) {
-      store.data.tasks[u] = { type: 'forever', remain: 0, skipNext: false, name: await fetchUserName(u), addedAt: new Date().toISOString() };
+      store.data.tasks[u] = { type: 'forever', remain: 0, skipNext: false, name: (await fetchUserName(u)).name, addedAt: new Date().toISOString() };
     }
     await store.save('seed tasks');
   }
@@ -433,6 +440,13 @@ async function main() {
         const username = (s.cast?.user?.username || '').toLowerCase();
         const t = store.data.tasks[username];
         if (!t) continue;
+        // 名字兜底：加任务时接口没返回名字（或存成了 id），主播开播时从在播列表补
+        const liveName = s.cast?.user?.name || '';
+        if (liveName && (!t.name || t.name.toLowerCase() === username)) {
+          t.name = liveName;
+          changed = true;
+          log('filled streamer name from live list');
+        }
         const act = store.data.active[username];
         if (act) {
           const runningMin = (Date.now() - (act.since || 0)) / 60000;
