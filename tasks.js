@@ -92,12 +92,16 @@ function renderList(tasks, active, now = Date.now()) {
   const uploading = [];
   const forever = [];
   const temp = [];
-  for (const [username, t] of Object.entries(tasks)) {
+  // 遍历 tasks 与 active 的并集：任务可能已被删掉，但录制/上传还在进行（要能显示出来）
+  const keys = new Set([...Object.keys(tasks), ...Object.keys(active)]);
+  for (const username of keys) {
+    const t = tasks[username];
     const act = active[username];
-    if (act && act.phase === 'uploading') uploading.push({ username, t, since: act.endedAt || now, title: act.title || '' });
-    else if (act) recording.push({ username, t, since: act.since || now, title: act.title || '' });
-    else if (t.type === 'forever') forever.push({ username, t });
-    else temp.push({ username, t });
+    const meta = t || { name: (act && act.username) || username, type: 'limited', remain: 0 };
+    if (act && act.phase === 'uploading') uploading.push({ username, t: meta, since: act.endedAt || now, title: act.title || '' });
+    else if (act) recording.push({ username, t: meta, since: act.since || now, title: act.title || '' });
+    else if (t && t.type === 'forever') forever.push({ username, t });
+    else if (t) temp.push({ username, t });
   }
   recording.sort((a, b) => a.since - b.since);
   forever.sort((a, b) => String(a.t.name || a.username).localeCompare(String(b.t.name || b.username), 'ja'));
@@ -168,10 +172,13 @@ function renderManage(tasks, active, now = Date.now()) {
   return { text: lines.join('\n'), keyboard: rows, ordered };
 }
 
-/** 删除确认页（二次确认） */
-function renderConfirm(username, name) {
+/** 删除确认页（二次确认）；正在录制时明确告知会同时结束录制 */
+function renderConfirm(username, name, isRecording = false) {
+  const extra = isRecording
+    ? '\n\n⚠️ 这个主播正在录制。删除任务会**同时结束当前录制**，已录部分仍会转码并传到群里。'
+    : '\n\n删除后不再自动录制。';
   return {
-    text: `确定删除「${name || username}」的录制任务？\n\n删除后不再自动录制。`,
+    text: `确定删除「${name || username}」的录制任务？${extra}`,
     keyboard: [[
       { text: '✅ 确定删除', callback_data: `x:${username}` },
       { text: '❌ 取消', callback_data: 'b' },
