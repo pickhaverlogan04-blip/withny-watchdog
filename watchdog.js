@@ -45,18 +45,24 @@ async function fetchLive() {
 }
 
 async function fetchUserName(username) {
-  try {
-    const r = await fetch(`${API}/user?username=${encodeURIComponent(username)}`, {
-      headers: { 'user-agent': UA, accept: 'application/json' },
-      signal: AbortSignal.timeout(15000),
-    });
-    if (r.status === 404) return { name: '', notFound: true };
-    if (r.status !== 200) return { name: '' };
-    const j = await r.json();
-    return { name: j.name || '' };
-  } catch {
-    return { name: '' };
+  // withny 用户接口会间歇性返回 404（缓存/瞬时故障），单次失败不足以下结论，重试 3 次
+  let saw404 = false;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await fetch(`${API}/user?username=${encodeURIComponent(username)}`, {
+        headers: { 'user-agent': UA, accept: 'application/json', 'cache-control': 'no-cache' },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (r.status === 200) {
+        const j = await r.json();
+        if (j.name) return { name: j.name };
+        return { name: '' };
+      }
+      if (r.status === 404) saw404 = true;
+    } catch {}
+    if (i < 2) await new Promise((s) => setTimeout(s, 800));
   }
+  return { name: '', notFound: saw404 };
 }
 
 async function checkAuth() {
@@ -193,12 +199,15 @@ async function handleMessage(store, msg) {
     return false;
   }
   const name = info.name || '';
+  // 记住这次查到的名字：点按钮时直接用，避免二次请求失败后回退成 username
+  store.data.ui = store.data.ui || {};
+  store.data.ui.pendingNames = { ...(store.data.ui.pendingNames || {}), [key]: name };
   const panel = renderChoice(name || key, key);
   const m = await send(chatId, panel.text, panel.keyboard);
   log('choice panel sent for', key, m.ok);
   // 群里把用户发的那条链接删掉，保持频道干净
   if (isGroup) await delMsg(chatId, msg.message_id);
-  return false; // 面板不改变任务
+  return true; // pendingNames 变了，需要落盘
 }
 
 async function handleCallback(store, cq) {
@@ -258,7 +267,9 @@ async function handleCallback(store, cq) {
   }
   if (data.startsWith('a:')) {
     const [, username, kind] = data.split(':');
-    const name = (await fetchUserName(username)).name || store.data.tasks[username]?.name || username;
+    // 名字优先用发链接时查到的（存在 ui.pendingNames），避免再查一次失败后回退成 id
+    const cached = store.data.ui?.pendingNames?.[username];
+    const name = cached || (await fetchUserName(username)).name || store.data.tasks[username]?.name || username;
     const old = store.data.tasks[username] || {};
     if (kind === 'f') {
       store.data.tasks[username] = { type: 'forever', remain: 0, skipNext: false, name, addedAt: old.addedAt || new Date().toISOString() };
@@ -277,7 +288,8 @@ async function handleCallback(store, cq) {
   }
   if (data.startsWith('c:')) {
     const username = data.slice(2);
-    const name = (await fetchUserName(username)).name || username;
+    const cached = store.data.ui?.pendingNames?.[username];
+    const name = cached || (await fetchUserName(username)).name || username;
     store.data.ui.pending = { username, name };
     await edit(chatId, msgId, `📅 ${name}\n请直接回复数字（例如 5）表示要录几场。`, [[{ text: '✖️ 取消', callback_data: 'z' }]]);
     return true;
