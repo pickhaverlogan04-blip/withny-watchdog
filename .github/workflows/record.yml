@@ -32,6 +32,9 @@ jobs:
   record:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    env:
+      # 0 = 只录主播画面（纯净流）；1 = 右侧拼评论栏
+      WITH_CHAT: '0'
     steps:
       - uses: actions/checkout@v4
 
@@ -54,10 +57,15 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y ffmpeg xvfb fonts-noto-cjk fonts-noto-cjk-extra p7zip-full >/dev/null 2>&1 || true
+          sudo apt-get install -y ffmpeg fonts-noto-cjk p7zip-full >/dev/null 2>&1 || true
+          if [ "$WITH_CHAT" = "1" ]; then
+            sudo apt-get install -y xvfb fonts-noto-cjk-extra >/dev/null 2>&1 || true
+          fi
           fc-cache -f >/dev/null 2>&1 || true
           if [ ! -d node_modules/playwright ]; then npm install --no-audit --no-fund; fi
-          if ! ls -d ~/.cache/ms-playwright/chromium-* >/dev/null 2>&1; then npx playwright install --with-deps chromium; fi
+          if [ "$WITH_CHAT" = "1" ]; then
+            if ! ls -d ~/.cache/ms-playwright/chromium-* >/dev/null 2>&1; then npx playwright install --with-deps chromium; fi
+          fi
 
       - name: Record
         env:
