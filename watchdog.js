@@ -341,11 +341,19 @@ async function handleCallback(store, cq) {
   if (data.startsWith('x:')) {
     const username = data.slice(2);
     const t = store.data.tasks[username];
+    const act = store.data.active[username];
     delete store.data.tasks[username];
-    delete store.data.active[username];
+    if (act && act.phase !== 'uploading') {
+      // 删除任务 ≠ 丢弃录像：正在录的这一场只发停止指令，让它正常收尾上传；
+      // 保留 active 以便清单还能显示「📤 上传中」（此时任务已不在，靠 act.username 显示名字）
+      act.username = t?.name || act.username || username;
+      store.data.ui.stop = { uuid: act.uuid, username, at: Date.now() };
+      await sendTemp(chatId, `🗑 已删除任务「${t?.name || username}」，当前这场会录完并上传`);
+    } else {
+      delete store.data.active[username];
+      await sendTemp(chatId, `🗑 已删除「${t?.name || username}」`);
+    }
     changed = true;
-    // 提示用临时消息（几秒后消失），置顶清单本身只负责展示，不当确认板用
-    await sendTemp(chatId, `🗑 已删除「${t?.name || username}」`);
     ui.view = 'list';
     ui.lastListText = null;
     await refreshList(store);
@@ -372,8 +380,8 @@ async function handleCallback(store, cq) {
       await edit(chatId, msgId, `没有「${username}」的录制任务`, [[{ text: '✖️ 关闭', callback_data: 'z' }]]);
       return false;
     }
-    // 删除要二次确认，防误点
-    const c = renderConfirm(username, t.name);
+    // 删除要二次确认，防误点；正在录制时提示"会同时结束录制"
+    const c = renderConfirm(username, t.name, !!store.data.active[username]);
     await edit(chatId, msgId, c.text, c.keyboard);
     return false;
   }
