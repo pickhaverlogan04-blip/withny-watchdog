@@ -563,6 +563,29 @@ async function main() {
 
       const liveUsernames = new Set(live.map((s) => (s.cast?.user?.username || '').toLowerCase()));
 
+      // 自愈：active 有记录但实际没有任何录制 run 在跑（run 被取消/崩溃/手动中断），
+      // 清掉 active 让它重新派发，否则会一直空等 5.5 小时不录
+      if (round % 10 === 5 && Object.keys(store.data.active).length) {
+        try {
+          const rr = await fetchT(
+            `${GH_API}/repos/${RECORD_REPO}/actions/workflows/${encodeURIComponent(WORKFLOW)}/runs?status=in_progress&per_page=10`,
+            { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${PAT}`, 'user-agent': 'withny-watchdog' } },
+            15000,
+          );
+          const jj = await rr.json();
+          const running = (jj.workflow_runs || []).length;
+          if (running === 0) {
+            log('active exists but no record run in progress -> reset active, will re-dispatch');
+            store.data.active = {};
+            changed = true;
+          } else {
+            log('active health: ' + running + ' record run(s) in progress');
+          }
+        } catch (e) {
+          log('active health check failed:', e.message);
+        }
+      }
+
       // 录制中条目的标题跟着直播间走（主播改标题、或旧记录没存 title 时补上）
       for (const username of Object.keys(store.data.active)) {
         const s = live.find((x) => (x.cast?.user?.username || '').toLowerCase() === username);
