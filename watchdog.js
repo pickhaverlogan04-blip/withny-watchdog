@@ -272,36 +272,48 @@ async function handleCallback(store, cq) {
   return false;
 }
 
-async function pollTelegram(store) {
-  if (!TG_TOKEN) return false;
-  let changed = false;
+/** 处理单条 update */
+async function processUpdate(store, u) {
   try {
-    const r = await fetch(
-      `https://api.telegram.org/bot${TG_TOKEN}/getUpdates?offset=${store.data.offset + 1}&timeout=0&limit=20&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D`,
-      { signal: AbortSignal.timeout(25000) },
-    );
-    const j = await r.json();
-    if (!j.ok) { log('getUpdates failed:', j.description); return false; }
-    for (const u of j.result || []) {
-      store.data.offset = Math.max(store.data.offset, u.update_id);
-      changed = true; // offset 变了就要落盘
-      try {
-        if (u.callback_query) {
-          const c = await handleCallback(store, u.callback_query);
-          if (c) changed = true;
-        } else if (u.message || u.channel_post) {
-          const msg = u.message || u.channel_post;
-          const c = await handleMessage(store, msg);
-          if (c) changed = true;
-        }
-      } catch (e) {
-        log('handle update failed:', e.message);
-      }
+    if (u.callback_query) {
+      return await handleCallback(store, u.callback_query);
+    }
+    if (u.message || u.channel_post) {
+      return await handleMessage(store, u.message || u.channel_post);
     }
   } catch (e) {
-    log('poll telegram error:', e.message);
+    log('handle update failed:', e.message);
   }
-  return changed;
+  return false;
+}
+
+/**
+ * Telegram 独立长轮询：和开播检测解耦。
+ * 用 timeout=25 的长轮询，用户一点按钮几乎立刻响应，不用等主循环的 25 秒。
+ */
+async function tgLoop(store, onSave) {
+  let offset = store.data.offset || 0;
+  for (;;) {
+    try {
+      const r = await fetch(
+        `https://api.telegram.org/bot${TG_TOKEN}/getUpdates?offset=${offset + 1}&timeout=25&limit=20&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D`,
+        { signal: AbortSignal.timeout(45000) },
+      );
+      const j = await r.json();
+      if (!j.ok) { log('getUpdates failed:', j.description); await sleep(3000); continue; }
+      let touched = false;
+      for (const u of j.result || []) {
+        offset = Math.max(offset, u.update_id);
+        store.data.offset = offset;
+        touched = true;
+        if (await processUpdate(store, u)) touched = true;
+      }
+      if (touched) onSave();
+    } catch (e) {
+      if (!/aborted|timeout/i.test(e.message)) log('tg loop error:', e.message);
+      await sleep(2000);
+    }
+  }
 }
 
 // ---------------- github / dispatch ----------------
@@ -368,6 +380,16 @@ async function main() {
   // 启动时确保置顶清单存在
   await refreshList(store).catch((e) => log('refresh list failed:', e.message));
 
+  // 保存串行化：tg 长轮询和主循环都可能改 tasks.json，串行写避免 sha 冲突
+  let saveChain = Promise.resolve();
+  const saveSoon = (msg = 'tasks update') => {
+    saveChain = saveChain.then(() => store.save(msg)).catch((e) => log('save tasks failed:', e.message));
+    return saveChain;
+  };
+
+  // Telegram 长轮询独立跑，按钮点击即时响应
+  tgLoop(store, () => saveSoon('tg update')).catch((e) => log('tg loop died:', e.message));
+
   const started = Date.now();
   let round = 0;
   let consecutiveErrors = 0;
@@ -387,8 +409,6 @@ async function main() {
 
     let changed = false;
     try {
-      if (await pollTelegram(store)) changed = true;
-
       const live = await fetchLive();
       consecutiveErrors = 0;
 
@@ -452,7 +472,7 @@ async function main() {
     if (await refreshList(store).catch((e) => { log('refresh list failed:', e.message); return false; })) changed = true;
 
     if (changed) {
-      await store.save('tasks update').catch((e) => log('save tasks failed:', e.message));
+      saveSoon('tasks update');
     }
     await sleep(POLL_SEC * 1000);
   }
