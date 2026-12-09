@@ -9,10 +9,12 @@
  *
  * 音画同源：视频+音频都来自 ffmpeg 直连的 IVS HLS（-c copy），天然同步
  */
-const { chromium } = require('playwright');
 const { spawn, execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+
+// 惰性加载 playwright：WITH_CHAT=0 时根本不需要浏览器
+let chromium = null;
 
 const API = 'https://www.withny.fun/api';
 const UA =
@@ -319,58 +321,70 @@ async function main() {
 
   if (!(await startHls(currentFile))) throw new Error('cannot get playback url');
 
-  // ---- 浏览器只负责评论栏 ----
-  const recordDir = path.join(OUT_DIR, 'video');
-  fs.mkdirSync(recordDir, { recursive: true });
-  const browser = await chromium.launch({
-    headless: process.env.HEADFUL === '1' ? false : true,
-    args: ['--autoplay-policy=no-user-gesture-required', '--disable-dev-shm-usage', '--mute-audio'],
-  });
-  const context = await browser.newContext({
-    viewport: { width: VIEW_W, height: VIEW_H },
-    deviceScaleFactor: 1,
-    userAgent: UA,
-    locale: 'ja-JP',
-    recordVideo: { dir: recordDir, size: { width: VIEW_W, height: VIEW_H } },
-  });
-  await context.addCookies(
-    cookies.map((c) => ({
-      name: c.name,
-      value: c.value,
-      domain: c.domain,
-      path: c.path || '/',
-      secure: !!c.secure,
-      httpOnly: !!c.httpOnly,
-      sameSite: c.sameSite || 'Lax',
-      ...(c.expires && c.expires > 0 ? { expires: c.expires } : {}),
-    })),
-  );
-  const page = await context.newPage();
-  const channelUrl = `https://www.withny.fun/channels/${encodeURIComponent(streamUsername)}`;
-  log('open page:', '/channels/' + '…');
-  await page.goto(channelUrl, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch((e) => log('goto err', e.message));
-  await page.waitForTimeout(6000);
-  for (let i = 0; i < 3; i++) {
-    await dismissPopups(page);
-    await page.waitForTimeout(2500);
-  }
+  // ---- 浏览器录评论栏（默认关闭：用户要纯净主播画面）----
+  // 想恢复"右边带评论栏"时，把 workflow 里的 WITH_CHAT 改成 '1' 即可
+  const WITH_CHAT = process.env.WITH_CHAT === '1';
+  let browser = null;
+  let context = null;
+  let page = null;
+  let channelUrl = '';
+  let popupTimer = null;
 
-  let chatBox = await waitChatBox(page, 30, 3000);
-  if (!chatBox) {
-    log('chat box missing after 90s, retry 90s...');
-    chatBox = await waitChatBox(page, 30, 3000);
-  }
-  if (chatBox && chatBox.h > 720) chatBox.h = 720;
-  if (chatBox) {
-    meta.chatCrop = chatBox;
-    fs.writeFileSync(path.join(OUT_DIR, 'meta.json'), JSON.stringify(meta, null, 2));
-    log('chat box ok');
+  if (WITH_CHAT) {
+    chromium = require('playwright').chromium;
+    const recordDir = path.join(OUT_DIR, 'video');
+    fs.mkdirSync(recordDir, { recursive: true });
+    browser = await chromium.launch({
+      headless: process.env.HEADFUL === '1' ? false : true,
+      args: ['--autoplay-policy=no-user-gesture-required', '--disable-dev-shm-usage', '--mute-audio'],
+    });
+    context = await browser.newContext({
+      viewport: { width: VIEW_W, height: VIEW_H },
+      deviceScaleFactor: 1,
+      userAgent: UA,
+      locale: 'ja-JP',
+      recordVideo: { dir: recordDir, size: { width: VIEW_W, height: VIEW_H } },
+    });
+    await context.addCookies(
+      cookies.map((c) => ({
+        name: c.name,
+        value: c.value,
+        domain: c.domain,
+        path: c.path || '/',
+        secure: !!c.secure,
+        httpOnly: !!c.httpOnly,
+        sameSite: c.sameSite || 'Lax',
+        ...(c.expires && c.expires > 0 ? { expires: c.expires } : {}),
+      })),
+    );
+    page = await context.newPage();
+    channelUrl = `https://www.withny.fun/channels/${encodeURIComponent(streamUsername)}`;
+    log('open page for chat box');
+    await page.goto(channelUrl, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch((e) => log('goto err', e.message));
+    await page.waitForTimeout(6000);
+    for (let i = 0; i < 3; i++) {
+      await dismissPopups(page);
+      await page.waitForTimeout(2500);
+    }
+
+    let chatBox = await waitChatBox(page, 30, 3000);
+    if (!chatBox) {
+      log('chat box missing after 90s, retry 90s...');
+      chatBox = await waitChatBox(page, 30, 3000);
+    }
+    if (chatBox && chatBox.h > 720) chatBox.h = 720;
+    if (chatBox) {
+      meta.chatCrop = chatBox;
+      fs.writeFileSync(path.join(OUT_DIR, 'meta.json'), JSON.stringify(meta, null, 2));
+      log('chat box ok');
+    } else {
+      log('WARN: chat box not found -> HLS-only (no desync)');
+    }
+    await page.screenshot({ path: path.join(OUT_DIR, 'page-shot.png') }).catch(() => {});
+    popupTimer = setInterval(() => dismissPopups(page).catch(() => {}), 60000);
   } else {
-    log('WARN: chat box not found -> HLS-only (no desync)');
+    log('WITH_CHAT=0 -> record clean stream only (no chat sidebar)');
   }
-  await page.screenshot({ path: path.join(OUT_DIR, 'page-shot.png') }).catch(() => {});
-
-  const popupTimer = setInterval(() => dismissPopups(page).catch(() => {}), 60000);
 
   // ---- 监控循环 ----
   const t0 = Date.now();
@@ -416,19 +430,21 @@ async function main() {
             lastSeenLiveAt = Date.now();
             await restartFfmpeg('stream-reconnected-new-uuid');
             // 页面这时通常停在「配信は終了しました」，要重新加载评论栏才会继续滚动
-            try {
-              await page.goto(channelUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
-              await page.waitForTimeout(5000);
-              await dismissPopups(page);
-              const nb = await measureChatBox(page);
-              if (nb) {
-                if (nb.h > 720) nb.h = 720;
-                meta.chatCrop = nb;
-                fs.writeFileSync(path.join(OUT_DIR, 'meta.json'), JSON.stringify(meta, null, 2));
-                log('chat box refreshed after reconnect');
+            if (WITH_CHAT && page) {
+              try {
+                await page.goto(channelUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+                await page.waitForTimeout(5000);
+                await dismissPopups(page);
+                const nb = await measureChatBox(page);
+                if (nb) {
+                  if (nb.h > 720) nb.h = 720;
+                  meta.chatCrop = nb;
+                  fs.writeFileSync(path.join(OUT_DIR, 'meta.json'), JSON.stringify(meta, null, 2));
+                  log('chat box refreshed after reconnect');
+                }
+              } catch (e) {
+                log('page reload after reconnect failed:', e.message);
               }
-            } catch (e) {
-              log('page reload after reconnect failed:', e.message);
             }
           } else {
             const gapSec = Math.floor((Date.now() - lastSeenLiveAt) / 1000);
@@ -443,14 +459,16 @@ async function main() {
         log('live check failed:', e.message);
       }
       // 页面被踢回首页就重载
-      try {
-        if (!page.url().includes('/channels/')) {
-          log('page navigated away, reload');
-          await page.goto(channelUrl, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
-          await page.waitForTimeout(4000);
-          await dismissPopups(page);
-        }
-      } catch {}
+      if (WITH_CHAT && page) {
+        try {
+          if (!page.url().includes('/channels/')) {
+            log('page navigated away, reload');
+            await page.goto(channelUrl, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+            await page.waitForTimeout(4000);
+            await dismissPopups(page);
+          }
+        } catch {}
+      }
     }
 
     // 每 90 秒抽检声音：没音轨/静音就自动重拉
@@ -476,20 +494,25 @@ async function main() {
     }
   }
 
-  clearInterval(popupTimer);
+  if (popupTimer) clearInterval(popupTimer);
   log('stopping ffmpeg');
   try { ff && ff.kill('SIGINT'); } catch {}
   for (let i = 0; i < 12 && ffRunning; i++) await sleep(1000);
   try { if (ffRunning) { log('ffmpeg still alive, SIGKILL'); ff.kill('SIGKILL'); } } catch {}
 
-  log('closing browser (flush video)');
-  await context.close().catch(() => {});
-  await browser.close().catch(() => {});
+  if (context) {
+    log('closing browser (flush video)');
+    await context.close().catch(() => {});
+  }
+  if (browser) await browser.close().catch(() => {});
 
-  const webms = fs.readdirSync(recordDir).filter((f) => f.endsWith('.webm'));
-  if (webms.length) {
-    fs.renameSync(path.join(recordDir, webms[0]), path.join(OUT_DIR, 'screen.webm'));
-    log('screen.webm size:', fs.statSync(path.join(OUT_DIR, 'screen.webm')).size);
+  if (WITH_CHAT) {
+    const recordDir = path.join(OUT_DIR, 'video');
+    const webms = fs.existsSync(recordDir) ? fs.readdirSync(recordDir).filter((f) => f.endsWith('.webm')) : [];
+    if (webms.length) {
+      fs.renameSync(path.join(recordDir, webms[0]), path.join(OUT_DIR, 'screen.webm'));
+      log('screen.webm size:', fs.statSync(path.join(OUT_DIR, 'screen.webm')).size);
+    }
   }
   fs.writeFileSync(path.join(OUT_DIR, 'meta.json'), JSON.stringify(meta, null, 2));
   log('reconnects:', meta.reconnects, 'audioFixes:', meta.audioFixes);
