@@ -165,21 +165,7 @@ jobs:
 
       # 公开仓库里 artifact 匿名可下载，所以这里只放「加密包」：
       # 陌生人能下到 raw.7z，但没有密码打不开。原始分片仍在，可事后补救。
-      # 公开仓库直接放成品，不加密。上传前先删掉旧 artifact，避免 500MB 额度被历史场次占满
-      - name: Cleanup old artifacts
-        if: always()
-        env:
-          GH_PAT: ${{ secrets.GH_PAT }}
-        run: |
-          set +e
-          [ -z "$GH_PAT" ] && { echo "no pat, skip cleanup"; exit 0; }
-          IDS=$(curl -s -H "Authorization: Bearer $GH_PAT" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/pickhaverlogan04-blip/withny-watchdog/actions/artifacts?per_page=100" | jq -r '.artifacts[]?.id')
-          for id in $IDS; do
-            curl -s -X DELETE -H "Authorization: Bearer $GH_PAT" "https://api.github.com/repos/pickhaverlogan04-blip/withny-watchdog/actions/artifacts/$id"
-            echo "deleted artifact $id"
-          done
-
+      # 公开仓库直接放成品，不加密。历史 artifact 保留不清理（用户要求）
       - uses: actions/upload-artifact@v4
         if: always()
         # 关键：artifact 只是附带的补救副本，绝不能因为它失败（比如超 500MB 额度）把 TG 上传也带崩
