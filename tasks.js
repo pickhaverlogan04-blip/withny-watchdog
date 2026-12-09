@@ -99,7 +99,7 @@ function renderList(tasks, active, now = Date.now()) {
     const act = active[username];
     const meta = t || { name: (act && act.username) || username, type: 'limited', remain: 0 };
     if (act && act.phase === 'uploading') uploading.push({ username, t: meta, since: act.endedAt || now, title: act.title || '' });
-    else if (act) recording.push({ username, t: meta, since: act.since || now, title: act.title || '' });
+    else if (act) recording.push({ username, t: meta, since: act.since || now, title: act.title || '', stopping: !!act.stopping });
     else if (t && t.type === 'forever') forever.push({ username, t });
     else if (t) temp.push({ username, t });
   }
@@ -124,6 +124,7 @@ function renderList(tasks, active, now = Date.now()) {
   };
   add(recording, `🔴 正在录制 ${recording.length}`, (x) => {
     const name = x.t.name || x.username;
+    if (x.stopping) return `${name} · ⏹ 正在结束，等录制进程收尾…`;
     const dur = `已录 ${fmtDuration(now - x.since)}`;
     return x.title ? `${name} · ${x.title} · ${dur}` : `${name} · ${dur}`;
   });
@@ -138,7 +139,11 @@ function renderList(tasks, active, now = Date.now()) {
   // 正在录的那一场可以单独「结束录制」：只停这一场，已录内容照常转码上传
   if (recording.length > 0) {
     const x = recording[0];
-    keyboard.push([{ text: `⏹ 结束录制（${x.t.name || x.username}）`, callback_data: `stop:${x.username}` }]);
+    if (x.stopping) {
+      keyboard.push([{ text: '⏳ 正在结束录制…', callback_data: 'noop' }]);
+    } else {
+      keyboard.push([{ text: `⏹ 结束录制（${x.t.name || x.username}）`, callback_data: `stop:${x.username}` }]);
+    }
   }
   return { text: lines.join('\n'), keyboard };
 }
