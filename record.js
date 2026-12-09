@@ -245,6 +245,32 @@ async function waitChatBox(page, tries, intervalMs) {
   return null;
 }
 
+/**
+ * 检查是否收到「结束录制」指令（bot 会把它写进 tasks.json 的 ui.stop）。
+ * 收到后走正常收尾流程，后面的转码、上传 TG 照常执行——不是取消 run。
+ */
+async function checkStopRequest(uuid) {
+  const PAT = process.env.GH_PAT;
+  const REPO = process.env.GH_REPO;
+  if (!PAT || !REPO) return false;
+  const ac = new AbortController();
+  const timer = setTimeout(() => { try { ac.abort(); } catch {} }, 12000);
+  try {
+    const r = await fetch(`https://api.github.com/repos/${REPO}/contents/tasks.json`, {
+      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${PAT}`, 'user-agent': 'withny-record' },
+      signal: ac.signal,
+    });
+    if (r.status !== 200) return false;
+    const j = await r.json();
+    const d = JSON.parse(Buffer.from(j.content, 'base64').toString('utf8'));
+    return !!(d.ui && d.ui.stop && d.ui.stop.uuid === uuid);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const cookies = loadCookies();
@@ -393,12 +419,22 @@ async function main() {
   let lastSeenLiveAt = Date.now();
   let silentCount = 0;
   let notifiedSilent = false;
+  let lastStopCheck = Date.now();
 
   for (;;) {
     await sleep(15000);
     const elapsed = Math.floor((Date.now() - t0) / 1000);
     if (MAX_SEC > 0 && elapsed >= MAX_SEC) { log('reach MAX_SEC', MAX_SEC); break; }
     if (elapsed > 6 * 3600) { log('reach 6h hard limit'); break; }
+
+    // 每 60 秒看有没有收到「结束录制」指令：正常收尾，后续转码/上传照常
+    if (Date.now() - lastStopCheck > 60000) {
+      lastStopCheck = Date.now();
+      if (await checkStopRequest(UUID)) {
+        log('stop requested by bot -> finishing gracefully (transcode & upload will continue)');
+        break;
+      }
+    }
     if (elapsed % 300 < 15) log('recording...', elapsed + 's');
 
     // ffmpeg 挂了就拉起
