@@ -12,7 +12,8 @@
 const { Store, parseTarget, parseSchedule, parseChange, listText } = require('./tasks');
 
 const GH_API = 'https://api.github.com';
-const REPO = process.env.GH_REPO || '';
+const REPO = process.env.GH_REPO || ''; // 存 tasks.json 的私有仓库
+const RECORD_REPO = process.env.RECORD_REPO || REPO; // 跑录制的公开仓库（Actions 免费无限）
 const PAT = process.env.GH_PAT || '';
 const REF = process.env.GH_REF || 'main';
 const WORKFLOW = process.env.RECORD_WORKFLOW || 'record.yml';
@@ -249,13 +250,14 @@ async function dispatch(stream) {
       streamer_username: stream.cast?.user?.username || '',
     },
   };
-  const r = await gh(`/repos/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
+  // 公开仓库日志是公开的：只打 uuid 前缀，不带主播名/标题
+  const r = await gh(`/repos/${RECORD_REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
     method: 'POST',
     body: JSON.stringify(body),
     headers: { 'content-type': 'application/json' },
   });
   if (r.status >= 300) log('dispatch FAILED', r.status, r.text.slice(0, 200));
-  else log('dispatched', stream.uuid, stream.cast?.user?.username, '|', (stream.title || '').slice(0, 40));
+  else log('dispatched', stream.uuid.slice(0, 8) + '…');
   return r.status < 300;
 }
 
@@ -282,8 +284,7 @@ async function main() {
     }
     await store.save('seed tasks from WITHNY_STREAMERS');
   }
-  log('tasks:', JSON.stringify(Object.keys(store.data.tasks)));
-  log('active:', JSON.stringify(store.data.active));
+  log('task count:', Object.keys(store.data.tasks).length, 'active:', Object.keys(store.data.active).length);
 
   const started = Date.now();
   let round = 0;
@@ -320,10 +321,10 @@ async function main() {
           const t = store.data.tasks[username];
           if (t && t.type === 'limited') {
             t.remain -= 1;
-            log(`stream ended: ${username} remain -> ${t.remain}`);
+            log(`stream ended, remain -> ${t.remain}`);
             if (t.remain <= 0) {
               delete store.data.tasks[username];
-              log(`task finished, removed: ${username}`);
+              log('task finished, removed');
             }
           }
           changed = true;
@@ -338,7 +339,7 @@ async function main() {
         if (store.data.active[s.uuid]) continue;
         if (t.skipNext) {
           t.skipNext = false;
-          log('skip current stream by request:', username);
+          log('skip current stream by request');
           changed = true;
           continue;
         }
