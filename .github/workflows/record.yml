@@ -182,6 +182,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         if: always()
+        # 关键：artifact 只是附带的补救副本，绝不能因为它失败（比如超 500MB 额度）把 TG 上传也带崩
+        continue-on-error: true
         with:
           name: withny-${{ github.run_id }}
           path: |
