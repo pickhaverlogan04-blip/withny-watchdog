@@ -551,6 +551,15 @@ async function main() {
       consecutiveErrors = 0;
 
       const liveUsernames = new Set(live.map((s) => (s.cast?.user?.username || '').toLowerCase()));
+
+      // 录制中条目的标题跟着直播间走（主播改标题、或旧记录没存 title 时补上）
+      for (const username of Object.keys(store.data.active)) {
+        const s = live.find((x) => (x.cast?.user?.username || '').toLowerCase() === username);
+        if (s && store.data.active[username].title !== (s.title || '')) {
+          store.data.active[username].title = s.title || '';
+          changed = true;
+        }
+      }
       for (const username of Object.keys(store.data.active)) {
         if (!liveUsernames.has(username)) {
           delete store.data.active[username];
@@ -596,7 +605,7 @@ async function main() {
 
         const ok = await dispatch(s);
         if (ok) {
-          store.data.active[username] = { uuid: s.uuid, since: Date.now() };
+          store.data.active[username] = { uuid: s.uuid, since: Date.now(), title: s.title || '' };
           dispatchFailures = 0;
           changed = true;
         } else {
