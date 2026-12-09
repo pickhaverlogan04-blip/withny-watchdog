@@ -261,8 +261,20 @@ async function handleCallback(store, cq) {
   const ui = store.data.ui || (store.data.ui = {});
   const t0 = Date.now();
   log('callback:', data);
-  // 先应答（按钮转圈立刻停），再干活
-  await answer(cq.id);
+  // 不管内容有没有变化，点按都要立刻给一个可见反馈（toast），否则像卡住
+  const toastOf = (d) => {
+    if (d === 'r') return '已刷新';
+    if (d === 'm') return '管理页';
+    if (d === 'b') return '返回清单';
+    if (d === 'z') return '已取消';
+    if (d.startsWith('d:')) return '查看这项';
+    if (d.startsWith('x:')) return '正在删除…';
+    if (d.startsWith('a:')) return '处理中…';
+    if (d.startsWith('c:')) return '请输入场次';
+    return undefined;
+  };
+  // 先应答（按钮转圈立刻停 + 弹提示），再干活
+  await answer(cq.id, toastOf(data));
   ui.events = [...(ui.events || []), { cb: data, got: new Date(t0).toISOString() }].slice(-10);
   let changed = false;
 
