@@ -130,7 +130,7 @@ function renderList(tasks, active, now = Date.now()) {
 function renderManage(tasks, active, now = Date.now()) {
   const entries = Object.entries(tasks);
   if (!entries.length) {
-    return { text: '⚙️ 管理\n\n没有任务可管理', keyboard: [[{ text: '📋 返回', callback_data: 'b' }]] };
+    return { text: '⚙️ 管理\n\n没有任务可管理', keyboard: [[{ text: '↩️ 返回清单', callback_data: 'b' }]] };
   }
   const recordingSet = new Set(Object.keys(active));
   // 排序与清单一致
@@ -151,7 +151,7 @@ function renderManage(tasks, active, now = Date.now()) {
     if (row.length === 5) { rows.push(row); row = []; }
   });
   if (row.length) rows.push(row);
-  rows.push([{ text: '📋 返回', callback_data: 'b' }]);
+  rows.push([{ text: '↩️ 返回清单', callback_data: 'b' }]);
   return { text: lines.join('\n'), keyboard: rows, ordered };
 }
 
