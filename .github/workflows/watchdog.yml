@@ -23,8 +23,9 @@ jobs:
       - name: Watch
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
-          # 代码在公开仓库，但任务清单和录制都在私有仓库——否则 artifact 里的录像会被人匿名下载
+          # tasks.json 放私有仓库（主播清单不公开），录制跑在这个公开仓库（Actions 免费无限）
           GH_REPO: pickhaverlogan04-blip/withny-record
+          RECORD_REPO: pickhaverlogan04-blip/withny-watchdog
           GH_REF: main
           GITHUB_WORKFLOW: withny-watchdog.yml
           RECORD_WORKFLOW: record.yml
