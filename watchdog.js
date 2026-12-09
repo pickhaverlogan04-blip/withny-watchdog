@@ -272,6 +272,7 @@ async function handleCallback(store, cq) {
     if (d === 'z') return '已取消';
     if (d.startsWith('d:')) return '查看这项';
     if (d.startsWith('del:')) return '确认删除？';
+    if (d.startsWith('stop:')) return '正在结束录制…';
     if (d.startsWith('x:')) return '正在删除…';
     if (d.startsWith('a:')) return '处理中…';
     if (d.startsWith('c:')) return '请输入场次';
@@ -348,6 +349,20 @@ async function handleCallback(store, cq) {
     ui.view = 'list';
     ui.lastListText = null;
     await refreshList(store);
+    return true;
+  }
+  if (data.startsWith('stop:')) {
+    const username = data.slice(5);
+    const act = store.data.active[username];
+    if (!act || act.phase === 'uploading') {
+      await sendTemp(chatId, '当前没有在录这个主播');
+      return false;
+    }
+    // 只写停止标记：record.js 检测到后会正常收尾，转码和传群照常执行，不丢已录内容
+    store.data.ui.stop = { uuid: act.uuid, username, at: Date.now() };
+    changed = true;
+    log('stop requested for', username, 'uuid', String(act.uuid).slice(0, 8));
+    await sendTemp(chatId, `⏹ 已通知结束录制，已录部分会正常转码并传到群里`);
     return true;
   }
   if (data.startsWith('del:')) {
@@ -611,6 +626,8 @@ async function main() {
           if (act.phase !== 'uploading') {
             act.phase = 'uploading';
             act.endedAt = Date.now();
+            // 这场已经结束，清掉停止标记，避免影响下一场
+            if (store.data.ui?.stop?.uuid === act.uuid) delete store.data.ui.stop;
             log('stream ended -> uploading');
             changed = true;
           }
@@ -699,6 +716,11 @@ async function main() {
           log('active run older than 5.5h, allow re-dispatch');
           delete store.data.active[username];
           changed = true;
+        }
+        // 用户刚点了「结束录制」的这场，不要再自动重录
+        if (store.data.ui?.stop?.uuid === s.uuid) {
+          log('skip dispatch: stop requested for this stream');
+          continue;
         }
         if (t.skipNext) {
           t.skipNext = false;
