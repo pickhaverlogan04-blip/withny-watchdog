@@ -304,8 +304,10 @@ async function handleCallback(store, cq) {
     ui.lastEditAt = Date.now();
     ui.view = 'list';
     const r = renderList(store.data.tasks, store.data.active, Date.now());
-    ui.lastListText = r.text;
-    await edit(chatId, msgId, r.text, r.keyboard);
+    // 只有 edit 成功才记 lastListText：提前记会导致刷新失败后永远认为"内容没变"，
+    // 清单就再也不会更新了（本次"清单同步不了录制任务"就是这个原因）
+    const e = await edit(chatId, msgId, r.text, r.keyboard);
+    if (e.ok) ui.lastListText = r.text;
     return true;
   }
   if (data === 'm') {
