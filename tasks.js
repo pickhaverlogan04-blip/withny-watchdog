@@ -1,12 +1,10 @@
 /**
- * withny 任务清单：解析 / 存储 / 增删改
+ * withny 任务清单：存储 + 渲染
  *
- * 存储：仓库根目录 tasks.json（watchdog 用 GH_PAT 读写 Contents API）
- * 结构：
+ * 存储：私有仓库 tasks.json
  * {
- *   offset: number,                 // telegram getUpdates 游标
- *   tasks: { [username]: { type: 'forever'|'limited', remain: number, skipNext: bool, name: string, addedAt: string } },
- *   active: { [streamUuid]: username }  // 已派发、还没结束的场次（用于场次递减 + 防重复）
+ *   offset, tasks{username:{type,remain,skipNext,name,addedAt}}, active{username:{uuid,since}},
+ *   ui:{listChatId, listMessageId, lastHash, pending{username}}
  * }
  */
 const GH = 'https://api.github.com';
@@ -34,15 +32,20 @@ class Store {
     this.pat = pat;
     this.ref = ref;
     this.sha = null;
-    this.data = { offset: 0, tasks: {}, active: {} };
+    this.data = { offset: 0, tasks: {}, active: {}, ui: {} };
   }
 
   async load() {
     const r = await gh(this.repo, this.pat, `/repos/${this.repo}/contents/tasks.json?ref=${this.ref}`);
     if (r.status === 200) {
       this.sha = r.json.sha;
-      const parsed = JSON.parse(Buffer.from(r.json.content, 'base64').toString('utf8'));
-      this.data = { offset: parsed.offset || 0, tasks: parsed.tasks || {}, active: parsed.active || {} };
+      const p = JSON.parse(Buffer.from(r.json.content, 'base64').toString('utf8'));
+      this.data = {
+        offset: p.offset || 0,
+        tasks: p.tasks || {},
+        active: p.active || {},
+        ui: p.ui || {},
+      };
       return;
     }
     if (r.status === 404) {
@@ -66,7 +69,125 @@ class Store {
   }
 }
 
-/** 从消息里认出 withny 主播：支持频道页/用户资料页/裸用户名 */
+const pad2 = (n) => String(n).padStart(2, '0');
+
+function fmtDuration(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h > 0) return `${h} 小时 ${m} 分`;
+  if (m > 0) return `${m} 分钟`;
+  return `${s} 秒`;
+}
+
+/**
+ * 清单渲染：纯展示 + 编号 + 排序
+ *  - 正在录制：按时长降序（开得早的在前）
+ *  - 长期：按名字排序
+ *  - 临时：按剩余场次降序
+ * 删除不放在这一页，收进「⚙️ 管理」
+ */
+function renderList(tasks, active, now = Date.now()) {
+  const recording = [];
+  const forever = [];
+  const temp = [];
+  for (const [username, t] of Object.entries(tasks)) {
+    const act = active[username];
+    if (act) recording.push({ username, t, since: act.since || now });
+    else if (t.type === 'forever') forever.push({ username, t });
+    else temp.push({ username, t });
+  }
+  recording.sort((a, b) => a.since - b.since);
+  forever.sort((a, b) => String(a.t.name || a.username).localeCompare(String(b.t.name || b.username), 'ja'));
+  temp.sort((a, b) => (b.t.remain || 0) - (a.t.remain || 0));
+
+  const total = recording.length + forever.length + temp.length;
+  if (total === 0) {
+    return { text: '📋 录制清单\n\n（空）\n\n私聊发主播链接即可添加任务。', keyboard: [] };
+  }
+
+  const lines = ['📋 录制清单'];
+  let idx = 0;
+  const add = (arr, header, lineFn) => {
+    if (!arr.length) return;
+    lines.push('', header);
+    for (const x of arr) {
+      idx++;
+      lines.push(`${idx}. ${lineFn(x)}`);
+    }
+  };
+  add(recording, '🔴 正在录制', (x) => `${x.t.name || x.username} · 已录 ${fmtDuration(now - x.since)}`);
+  add(forever, '♾️ 长期', (x) => `${x.t.name || x.username}${x.t.skipNext ? '（下一场跳过）' : ''}`);
+  add(temp, '📅 临时', (x) => `${x.t.name || x.username} · 剩 ${x.t.remain} 场${x.t.skipNext ? '（下一场跳过）' : ''}`);
+
+  return {
+    text: lines.join('\n'),
+    keyboard: [[{ text: '⚙️ 管理', callback_data: 'm' }, { text: '🔄 刷新', callback_data: 'r' }]],
+  };
+}
+
+/** 管理页：列出所有任务（编号），点编号进入删除确认 */
+function renderManage(tasks, active, now = Date.now()) {
+  const entries = Object.entries(tasks);
+  if (!entries.length) {
+    return { text: '⚙️ 管理\n\n没有任务可管理', keyboard: [[{ text: '🔙 返回', callback_data: 'b' }]] };
+  }
+  const recordingSet = new Set(Object.keys(active));
+  // 排序与清单一致
+  const rec = entries.filter(([u]) => recordingSet.has(u)).sort((a, b) => (active[a[0]].since || 0) - (active[b[0]].since || 0));
+  const rest = entries.filter(([u]) => !recordingSet.has(u)).sort((a, b) => {
+    const ta = a[1], tb = b[1];
+    if (ta.type !== tb.type) return ta.type === 'forever' ? -1 : 1;
+    return String(ta.name || a[0]).localeCompare(String(tb.name || b[0]), 'ja');
+  });
+  const ordered = [...rec, ...rest];
+
+  const lines = ['⚙️ 管理', '', '点编号删除对应任务：'];
+  const rows = [];
+  let row = [];
+  ordered.forEach(([username, t], i) => {
+    lines.push(`${i + 1}. ${t.name || username}`);
+    row.push({ text: String(i + 1), callback_data: `d:${i}` });
+    if (row.length === 5) { rows.push(row); row = []; }
+  });
+  if (row.length) rows.push(row);
+  rows.push([{ text: '🔙 返回', callback_data: 'b' }]);
+  return { text: lines.join('\n'), keyboard: rows, ordered };
+}
+
+/** 删除确认页（二次确认） */
+function renderConfirm(username, name) {
+  return {
+    text: `确定删除「${name || username}」的录制任务？\n\n删除后不再自动录制。`,
+    keyboard: [[
+      { text: '✅ 确定删除', callback_data: `x:${username}` },
+      { text: '❌ 取消', callback_data: 'b' },
+    ]],
+  };
+}
+
+/** 发链接后的选择面板 */
+function renderChoice(name, username) {
+  return {
+    text: `📺 ${name || username}\n选择录制方式：`,
+    keyboard: [
+      [
+        { text: '📹 录 1 场', callback_data: `a:${username}:1` },
+        { text: '📹 录 3 场', callback_data: `a:${username}:3` },
+      ],
+      [
+        { text: '♾️ 长期', callback_data: `a:${username}:f` },
+        { text: '⏭️ 本场不录', callback_data: `a:${username}:s` },
+      ],
+      [
+        { text: '📅 自定义场次', callback_data: `c:${username}` },
+        { text: '✖️ 取消', callback_data: 'z' },
+      ],
+    ],
+  };
+}
+
+/** 从消息文本里认出 withny 主播（频道页 / 用户资料页 / 裸用户名） */
 function parseTarget(text) {
   const m = String(text).match(
     /withny\.fun\/(?:channels\/([\w.-]+)|user\/profile\/([\w.-]+)|users\/([\w.-]+))/i,
@@ -75,32 +196,4 @@ function parseTarget(text) {
   return null;
 }
 
-/** 解析场次：长期 / 本场不录 / N场 / 默认 1 场 */
-function parseSchedule(text) {
-  const s = String(text);
-  const skip = /本场不录|跳过本场|skip/.test(s);
-  if (/长期|永久|每场都录|每场录/.test(s)) return { type: 'forever', skipNext: skip };
-  const n = s.match(/(\d+)\s*场/);
-  const remain = n ? Number(n[1]) : 1;
-  return { type: 'limited', remain: Math.max(0, remain), skipNext: skip };
-}
-
-/** 改场次：改成N场 */
-function parseChange(text) {
-  const m = String(text).match(/改成\s*(\d+)\s*场?/);
-  return m ? Number(m[1]) : null;
-}
-
-function listText(tasks) {
-  const entries = Object.entries(tasks);
-  if (!entries.length) return '📋 当前没有录制任务';
-  const lines = entries.map(([username, t]) => {
-    const name = t.name || username;
-    const kind = t.type === 'forever' ? '长期' : `剩余 ${t.remain} 场`;
-    const skip = t.skipNext ? '（下一场跳过）' : '';
-    return `• ${name} (${username}) — ${kind}${skip}`;
-  });
-  return '📋 当前录制任务\n' + lines.join('\n');
-}
-
-module.exports = { Store, parseTarget, parseSchedule, parseChange, listText };
+module.exports = { Store, renderList, renderManage, renderConfirm, renderChoice, fmtDuration, parseTarget };
