@@ -427,8 +427,8 @@ async function main() {
     if (MAX_SEC > 0 && elapsed >= MAX_SEC) { log('reach MAX_SEC', MAX_SEC); break; }
     if (elapsed > 6 * 3600) { log('reach 6h hard limit'); break; }
 
-    // 每 60 秒看有没有收到「结束录制」指令：正常收尾，后续转码/上传照常
-    if (Date.now() - lastStopCheck > 60000) {
+    // 每 20 秒看有没有收到「结束录制」指令：正常收尾，后续转码/上传照常
+    if (Date.now() - lastStopCheck > 20000) {
       lastStopCheck = Date.now();
       if (await checkStopRequest(UUID)) {
         log('stop requested by bot -> finishing gracefully (transcode & upload will continue)');
