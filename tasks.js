@@ -116,8 +116,11 @@ function renderList(tasks, active, now = Date.now()) {
       lines.push(`${idx}. ${lineFn(x)}`);
     }
   };
-  add(recording, `🔴 正在录制 ${recording.length}`, (x) =>
-    x.title ? `${x.t.name || x.username} · ${x.title}` : `${x.t.name || x.username} · 已录 ${fmtDuration(now - x.since)}`);
+  add(recording, `🔴 正在录制 ${recording.length}`, (x) => {
+    const name = x.t.name || x.username;
+    const dur = `已录 ${fmtDuration(now - x.since)}`;
+    return x.title ? `${name} · ${x.title} · ${dur}` : `${name} · ${dur}`;
+  });
   add(forever, `♾️ 长期 ${forever.length}`, (x) => `${x.t.name || x.username}${x.t.skipNext ? '（下一场跳过）' : ''}`);
   add(temp, `⏰ 临时 ${temp.length}`, (x) => `${x.t.name || x.username} · 剩 ${x.t.remain} 场${x.t.skipNext ? '（下一场跳过）' : ''}`);
 
