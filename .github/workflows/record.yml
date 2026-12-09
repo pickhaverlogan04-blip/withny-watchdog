@@ -166,6 +166,8 @@ jobs:
           if [ -z "$RAW_PASSWORD" ]; then echo "::error::RAW_PASSWORD secret not set"; exit 1; fi
           7z a -p"$RAW_PASSWORD" -mhe=on -mx=1 out/raw.7z "${FILES[@]}" > /dev/null
           echo "packed: $(stat -c%s out/raw.7z) bytes, ${#FILES[@]} files"
+          # 自证：密码正确且包完整（否则这个 artifact 等于废的）
+          7z t -p"$RAW_PASSWORD" out/raw.7z | tail -2
 
       - uses: actions/upload-artifact@v4
         if: always()
