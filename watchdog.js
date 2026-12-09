@@ -1,19 +1,17 @@
 /**
- * withny 开播监控 + Telegram 任务管理
+ * withny 开播监控 + Telegram 交互式任务管理
  *
- * 功能：
- *  1) 每 POLL_SEC 秒拉一次 withny 公开在播列表（免登录）
- *  2) 顺带收一次 Telegram 消息，支持「发链接加任务 / 改成N场 / /del / /list」
- *  3) 命中任务就 dispatch record.yml，并处理场次递减
- *  4) 登录态探针 + 告警 + 连续失败自杀
- *
- * 任务清单存仓库 tasks.json，改一次写一次；watchdog 重启后从文件恢复。
+ * 交互设计（按用户要求）：
+ *  - 直接发主播链接，bot 回一条带按钮的消息（录1场/录3场/长期/本场不录/自定义/取消）
+ *  - 不用任何命令前缀；群里发命令会被自动删除
+ *  - 录制清单是一条**固定消息**，置顶显示，内容变化用 editMessageText 就地改，不重发
+ *  - 清单里只有展示 + 编号 + 排序；删除收进「⚙️ 管理」页，且要二次确认
  */
-const { Store, parseTarget, parseSchedule, parseChange, listText } = require('./tasks');
+const { Store, renderList, renderManage, renderConfirm, renderChoice, parseTarget } = require('./tasks');
 
 const GH_API = 'https://api.github.com';
-const REPO = process.env.GH_REPO || ''; // 存 tasks.json 的私有仓库
-const RECORD_REPO = process.env.RECORD_REPO || REPO; // 跑录制的公开仓库（Actions 免费无限）
+const REPO = process.env.GH_REPO || '';
+const RECORD_REPO = process.env.RECORD_REPO || REPO;
 const PAT = process.env.GH_PAT || '';
 const REF = process.env.GH_REF || 'main';
 const WORKFLOW = process.env.RECORD_WORKFLOW || 'record.yml';
@@ -31,6 +29,7 @@ const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0';
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let lastAlertAt = 0;
 
 // ---------------- withny ----------------
@@ -73,7 +72,7 @@ async function checkAuth() {
     if (r.status === 401 || r.status === 403) return 'expired';
     return 'ok';
   } catch {
-    return 'unknown'; // 探测失败 ≠ 确认异常
+    return 'unknown';
   }
 }
 
@@ -94,130 +93,194 @@ async function tg(method, body) {
   }
 }
 
-const send = (chatId, text) => tg('sendMessage', { chat_id: chatId, text, disable_web_page_preview: true });
+const send = (chatId, text, kb) => tg('sendMessage', { chat_id: chatId, text, disable_web_page_preview: true, ...(kb ? { reply_markup: { inline_keyboard: kb } } : {}) });
+const edit = (chatId, messageId, text, kb) =>
+  tg('editMessageText', { chat_id: chatId, message_id: messageId, text, disable_web_page_preview: true, ...(kb ? { reply_markup: { inline_keyboard: kb } } : {}) });
 const delMsg = (chatId, messageId) => tg('deleteMessage', { chat_id: chatId, message_id: messageId });
+const answer = (id, text) => tg('answerCallbackQuery', { callback_query_id: id, ...(text ? { text } : {}) });
 
 async function alert(text) {
   if (!TG_TOKEN || !TG_CHAT) { log('ALERT (no tg):', text); return; }
   if (Date.now() - lastAlertAt < 30 * 60 * 1000) { log('ALERT suppressed:', text); return; }
   lastAlertAt = Date.now();
-  const r = await send(TG_CHAT, text);
-  log('ALERT sent', r.ok, text);
+  await send(TG_CHAT, text);
+  log('ALERT sent');
 }
 
-/** 处理一条用户消息，返回是否改了任务清单 */
+// ---------------- 置顶清单 ----------------
+
+/** 清单就地更新：没有就建一条并置顶，有就 edit，消息被删了就重建 */
+async function refreshList(store) {
+  if (!TG_TOKEN || !TG_CHAT) return false;
+  const ui = store.data.ui || (store.data.ui = {});
+  const { text, keyboard } = renderList(store.data.tasks, store.data.active, Date.now());
+  const kb = keyboard.length ? { inline_keyboard: keyboard } : undefined;
+
+  if (!ui.listChatId || !ui.listMessageId) {
+    const m = await send(TG_CHAT, text, keyboard);
+    if (!m.ok) { log('create list failed:', m.description); return false; }
+    ui.listChatId = TG_CHAT;
+    ui.listMessageId = m.result.message_id;
+    await tg('pinChatMessage', { chat_id: TG_CHAT, message_id: ui.listMessageId, disable_notification: true });
+    log('list created & pinned');
+    return true;
+  }
+  const e = await tg('editMessageText', {
+    chat_id: ui.listChatId,
+    message_id: ui.listMessageId,
+    text,
+    ...(kb ? { reply_markup: kb } : { reply_markup: { inline_keyboard: [] } }),
+    disable_web_page_preview: true,
+  });
+  if (e.ok) return false;
+  if (/not modified/i.test(e.description || '')) return false;
+  if (/not found|message to edit|MESSAGE_ID_INVALID/i.test(e.description || '')) {
+    log('list message gone, recreate');
+    ui.listMessageId = null;
+    return refreshList(store);
+  }
+  log('edit list failed:', e.description);
+  return false;
+}
+
+// ---------------- 交互处理 ----------------
+
 async function handleMessage(store, msg) {
   const text = (msg.text || '').trim();
   if (!text) return false;
   const chatId = msg.chat?.id;
   const isGroup = msg.chat?.type === 'group' || msg.chat?.type === 'supergroup';
   let changed = false;
-  let reply = '';
 
-  // 📋 查看
-  if (/^\/list\b/.test(text)) {
-    reply = listText(store.data.tasks);
-    await send(chatId, reply);
-    return false;
-  }
-
-  // 🗑 删除
-  const delMatch = text.match(/^\/del\s+(.+)$/);
-  if (delMatch) {
-    const key = delMatch[1].trim().toLowerCase();
-    let hit = null;
-    for (const [username, t] of Object.entries(store.data.tasks)) {
-      if (username.toLowerCase() === key || (t.name || '').toLowerCase() === key || (t.name || '').includes(delMatch[1].trim())) {
-        hit = username;
-        break;
-      }
-    }
-    if (hit) {
-      delete store.data.tasks[hit];
+  // 自定义场次：等待用户回数字
+  const pending = store.data.ui?.pending;
+  if (pending && /^\d{1,3}$/.test(text)) {
+    const n = Number(text);
+    const t = store.data.tasks[pending.username];
+    if (t) {
+      if (n <= 0) delete store.data.tasks[pending.username];
+      else { t.type = 'limited'; t.remain = n; t.skipNext = false; }
       changed = true;
-      reply = `🗑 已删除 ${hit} 的全部任务`;
-    } else {
-      reply = `没找到「${delMatch[1].trim()}」，发 /list 看当前清单`;
+      await send(chatId, n <= 0 ? `🗑 已移除 ${pending.name || pending.username}` : `✅ ${pending.name || pending.username} — 剩余 ${n} 场`);
     }
-    await send(chatId, reply);
-    return changed;
+    delete store.data.ui.pending;
+    if (isGroup) await delMsg(chatId, msg.message_id);
+    if (changed) await refreshList(store);
+    return true;
   }
 
-  // 链接：加任务 / 改场次
   const username = parseTarget(text);
   if (!username) return false;
   const key = username.toLowerCase();
   const name = await fetchUserName(username);
-
-  // ✏️ 改成N场
-  const changeTo = parseChange(text);
-  if (changeTo !== null) {
-    const t = store.data.tasks[key];
-    if (!t) {
-      reply = `没有 ${name || username} 的任务，先发链接加一个`;
-    } else if (changeTo <= 0) {
-      delete store.data.tasks[key];
-      changed = true;
-      reply = `🗑 已移除 ${name || username}`;
-    } else {
-      t.type = 'limited';
-      t.remain = changeTo;
-      t.skipNext = false;
-      changed = true;
-      reply = `✏️ ${name || username} 剩余场次改为 ${changeTo}`;
-    }
-    await send(chatId, reply);
-    return changed;
-  }
-
-  // ➕ 加任务
-  const sch = parseSchedule(text);
-  const old = store.data.tasks[key] || {};
-  store.data.tasks[key] = {
-    type: sch.type,
-    remain: sch.type === 'limited' ? sch.remain : 0,
-    skipNext: !!sch.skipNext || !!old.skipNext,
-    name: name || old.name || username,
-    addedAt: old.addedAt || new Date().toISOString(),
-  };
-  changed = true;
-  const kind = sch.type === 'forever' ? '长期（每场都录）' : `录 ${sch.remain} 场`;
-  const skipTxt = sch.skipNext ? '，本场不录' : '';
-  reply = `✅ 已加任务：${name || username} — ${kind}${skipTxt}\n25 秒内生效，开播后自动录`;
-  await send(chatId, reply);
-  return changed;
+  const panel = renderChoice(name, key);
+  const m = await send(chatId, panel.text, panel.keyboard);
+  log('choice panel sent for', key, m.ok);
+  // 群里把用户发的那条链接删掉，保持频道干净
+  if (isGroup) await delMsg(chatId, msg.message_id);
+  return false; // 面板不改变任务
 }
 
-/** 收消息，最多处理 limit 条 */
+async function handleCallback(store, cq) {
+  const data = cq.data || '';
+  const chatId = cq.message?.chat?.id;
+  const msgId = cq.message?.message_id;
+  await answer(cq.id);
+  let changed = false;
+
+  if (data === 'z') {
+    await delMsg(chatId, msgId);
+    return false;
+  }
+  if (data === 'b' || data === 'r') {
+    const r = renderList(store.data.tasks, store.data.active, Date.now());
+    await edit(chatId, msgId, r.text, r.keyboard);
+    return false;
+  }
+  if (data === 'm') {
+    const r = renderManage(store.data.tasks, store.data.active, Date.now());
+    store.data.ui.manageOrder = (r.ordered || []).map(([u]) => u);
+    await edit(chatId, msgId, r.text, r.keyboard);
+    return true; // 需要落盘 manageOrder
+  }
+  if (data.startsWith('d:')) {
+    const i = Number(data.slice(2));
+    const order = store.data.ui.manageOrder || [];
+    const username = order[i];
+    const t = username ? store.data.tasks[username] : null;
+    if (!t) {
+      const r = renderManage(store.data.tasks, store.data.active, Date.now());
+      await edit(chatId, msgId, r.text, r.keyboard);
+      return false;
+    }
+    const c = renderConfirm(username, t.name);
+    await edit(chatId, msgId, c.text, c.keyboard);
+    return false;
+  }
+  if (data.startsWith('x:')) {
+    const username = data.slice(2);
+    const t = store.data.tasks[username];
+    delete store.data.tasks[username];
+    delete store.data.active[username];
+    changed = true;
+    await edit(chatId, msgId, `🗑 已删除「${t?.name || username}」`, [[{ text: '🔙 返回清单', callback_data: 'b' }]]);
+    await refreshList(store);
+    return true;
+  }
+  if (data.startsWith('a:')) {
+    const [, username, kind] = data.split(':');
+    const name = (await fetchUserName(username)) || store.data.tasks[username]?.name || username;
+    const old = store.data.tasks[username] || {};
+    if (kind === 'f') {
+      store.data.tasks[username] = { type: 'forever', remain: 0, skipNext: false, name, addedAt: old.addedAt || new Date().toISOString() };
+      await edit(chatId, msgId, `✅ ${name} — 长期录制（每场都录）`, [[{ text: '🔙 返回清单', callback_data: 'b' }]]);
+    } else if (kind === 's') {
+      store.data.tasks[username] = { type: 'limited', remain: old.remain || 1, skipNext: true, name, addedAt: old.addedAt || new Date().toISOString() };
+      await edit(chatId, msgId, `⏭️ ${name} — 本场不录，下一场开始录`, [[{ text: '🔙 返回清单', callback_data: 'b' }]]);
+    } else {
+      const n = Number(kind) || 1;
+      store.data.tasks[username] = { type: 'limited', remain: n, skipNext: false, name, addedAt: old.addedAt || new Date().toISOString() };
+      await edit(chatId, msgId, `✅ ${name} — 录 ${n} 场`, [[{ text: '🔙 返回清单', callback_data: 'b' }]]);
+    }
+    changed = true;
+    await refreshList(store);
+    return true;
+  }
+  if (data.startsWith('c:')) {
+    const username = data.slice(2);
+    const name = (await fetchUserName(username)) || username;
+    store.data.ui.pending = { username, name };
+    await edit(chatId, msgId, `📅 ${name}\n请直接回复数字（例如 5）表示要录几场。`, [[{ text: '✖️ 取消', callback_data: 'z' }]]);
+    return true;
+  }
+  return false;
+}
+
 async function pollTelegram(store) {
   if (!TG_TOKEN) return false;
   let changed = false;
   try {
     const r = await fetch(
-      `https://api.telegram.org/bot${TG_TOKEN}/getUpdates?offset=${store.data.offset + 1}&timeout=0&limit=20`,
-      { signal: AbortSignal.timeout(20000) },
+      `https://api.telegram.org/bot${TG_TOKEN}/getUpdates?offset=${store.data.offset + 1}&timeout=0&limit=20&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D`,
+      { signal: AbortSignal.timeout(25000) },
     );
     const j = await r.json();
     if (!j.ok) { log('getUpdates failed:', j.description); return false; }
     for (const u of j.result || []) {
       store.data.offset = Math.max(store.data.offset, u.update_id);
-      const msg = u.message || u.channel_post;
-      if (!msg) continue;
-      const chatId = msg.chat?.id;
-      const isGroup = msg.chat?.type === 'group' || msg.chat?.type === 'supergroup';
+      changed = true; // offset 变了就要落盘
       try {
-        const c = await handleMessage(store, msg);
-        if (c) changed = true;
+        if (u.callback_query) {
+          const c = await handleCallback(store, u.callback_query);
+          if (c) changed = true;
+        } else if (u.message || u.channel_post) {
+          const msg = u.message || u.channel_post;
+          const c = await handleMessage(store, msg);
+          if (c) changed = true;
+        }
       } catch (e) {
-        log('handle message failed:', e.message);
-        await send(chatId, '⚠️ 处理失败：' + e.message).catch(() => {});
+        log('handle update failed:', e.message);
       }
-      // 群里处理完删掉原消息（bot 不是管理员时会失败，忽略）
-      if (isGroup) await delMsg(chatId, msg.message_id).catch(() => {});
-    }
-    if ((j.result || []).length) {
-      // offset 必须落盘，否则重启会重复处理旧消息
-      changed = true;
     }
   } catch (e) {
     log('poll telegram error:', e.message);
@@ -225,7 +288,7 @@ async function pollTelegram(store) {
   return changed;
 }
 
-// ---------------- github ----------------
+// ---------------- github / dispatch ----------------
 
 async function gh(pathname, opts = {}) {
   const r = await fetch(GH_API + pathname, {
@@ -243,8 +306,6 @@ async function gh(pathname, opts = {}) {
 }
 
 async function dispatch(stream) {
-  // 只传 uuid：workflow_dispatch 的 inputs 在公开仓库里是可见的，
-  // 传 username 等于把"录谁"印在 run 页面上；uuid 不查 API 认不出是谁
   const body = { ref: REF, inputs: { stream_uuid: stream.uuid } };
   const r = await gh(`/repos/${RECORD_REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
     method: 'POST',
@@ -257,7 +318,7 @@ async function dispatch(stream) {
 }
 
 async function selfDispatch() {
-  const r = await gh(`/repos/${REPO}/actions/workflows/${process.env.GITHUB_WORKFLOW || 'withny-watchdog.yml'}/dispatches`, {
+  const r = await gh(`/repos/${RECORD_REPO}/actions/workflows/${process.env.GITHUB_WORKFLOW || 'withny-watchdog.yml'}/dispatches`, {
     method: 'POST',
     body: JSON.stringify({ ref: REF }),
     headers: { 'content-type': 'application/json' },
@@ -272,7 +333,7 @@ async function main() {
   const store = new Store(REPO, PAT, REF);
   await store.load();
 
-  // 兼容旧格式：active 以前是 {uuid: username}，现在是 {username: {uuid, since}}
+  // 兼容旧格式
   const normActive = {};
   for (const [k, v] of Object.entries(store.data.active || {})) {
     if (typeof v === 'string') normActive[v] = { uuid: k, since: Date.now() };
@@ -280,14 +341,16 @@ async function main() {
   }
   store.data.active = normActive;
 
-  // 首次运行：把仓库变量里的预置主播转成长期任务
   if (!Object.keys(store.data.tasks).length && SEED_STREAMERS.length) {
     for (const u of SEED_STREAMERS) {
       store.data.tasks[u] = { type: 'forever', remain: 0, skipNext: false, name: await fetchUserName(u), addedAt: new Date().toISOString() };
     }
-    await store.save('seed tasks from WITHNY_STREAMERS');
+    await store.save('seed tasks');
   }
   log('task count:', Object.keys(store.data.tasks).length, 'active:', Object.keys(store.data.active).length);
+
+  // 启动时确保置顶清单存在
+  await refreshList(store).catch((e) => log('refresh list failed:', e.message));
 
   const started = Date.now();
   let round = 0;
@@ -297,7 +360,6 @@ async function main() {
   while (Date.now() - started < JOB_MINUTES * 60 * 1000) {
     round++;
 
-    // 登录态探针（不放在 try 里：确认失效就终止）
     if (round % AUTH_CHECK_EVERY === 0) {
       const st = await checkAuth();
       log('auth probe:', st);
@@ -309,16 +371,11 @@ async function main() {
 
     let changed = false;
     try {
-      // 1) Telegram 命令
       if (await pollTelegram(store)) changed = true;
 
-      // 2) 在播列表
       const live = await fetchLive();
       consecutiveErrors = 0;
 
-      // 2a) 主播不在播了 = 这一场结束。
-      //     按 username 判断而不是 uuid：主播断流重开后 uuid 会变，
-      //     但那是同一场，不能当成"结束了"去递减场次。
       const liveUsernames = new Set(live.map((s) => (s.cast?.user?.username || '').toLowerCase()));
       for (const username of Object.keys(store.data.active)) {
         if (!liveUsernames.has(username)) {
@@ -336,15 +393,12 @@ async function main() {
         }
       }
 
-      // 2b) 派发
       for (const s of live) {
         const username = (s.cast?.user?.username || '').toLowerCase();
         const t = store.data.tasks[username];
         if (!t) continue;
         const act = store.data.active[username];
         if (act) {
-          // 同一个主播正在录：断流重开由 record.js 自己重连，这里不重复派发。
-          // 只有超过 5.5 小时（GitHub 单 job 6 小时上限）才认为是卡死，放行重派。
           const runningMin = (Date.now() - (act.since || 0)) / 60000;
           if (runningMin < 330) continue;
           log('active run older than 5.5h, allow re-dispatch');
@@ -378,10 +432,13 @@ async function main() {
       if (consecutiveErrors >= 12) throw new Error('too many consecutive errors');
     }
 
+    // 清单每轮就地刷新（内容变了才 edit）
+    if (await refreshList(store).catch((e) => { log('refresh list failed:', e.message); return false; })) changed = true;
+
     if (changed) {
       await store.save('tasks update').catch((e) => log('save tasks failed:', e.message));
     }
-    await new Promise((r) => setTimeout(r, POLL_SEC * 1000));
+    await sleep(POLL_SEC * 1000);
   }
 
   log('job window used up, self dispatch to continue');
