@@ -65,6 +65,11 @@ jobs:
           STREAMER_USERNAME: ${{ github.event.inputs.streamer_username }}
           MAX_SEC: ${{ github.event.inputs.max_sec }}
           WITHNY_COOKIES: ${{ secrets.WITHNY_COOKIES }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GH_REPO: pickhaverlogan04-blip/withny-record
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GAP_TOLERANCE_MIN: '15'
           HEADFUL: '1'
           OUT_DIR: out
         run: |
