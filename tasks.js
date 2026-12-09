@@ -93,7 +93,7 @@ function renderList(tasks, active, now = Date.now()) {
   const temp = [];
   for (const [username, t] of Object.entries(tasks)) {
     const act = active[username];
-    if (act) recording.push({ username, t, since: act.since || now });
+    if (act) recording.push({ username, t, since: act.since || now, title: act.title || '' });
     else if (t.type === 'forever') forever.push({ username, t });
     else temp.push({ username, t });
   }
@@ -116,7 +116,8 @@ function renderList(tasks, active, now = Date.now()) {
       lines.push(`${idx}. ${lineFn(x)}`);
     }
   };
-  add(recording, `🔴 正在录制 ${recording.length}`, (x) => `${x.t.name || x.username} · 已录 ${fmtDuration(now - x.since)}`);
+  add(recording, `🔴 正在录制 ${recording.length}`, (x) =>
+    x.title ? `${x.t.name || x.username} · ${x.title}` : `${x.t.name || x.username} · 已录 ${fmtDuration(now - x.since)}`);
   add(forever, `♾️ 长期 ${forever.length}`, (x) => `${x.t.name || x.username}${x.t.skipNext ? '（下一场跳过）' : ''}`);
   add(temp, `⏰ 临时 ${temp.length}`, (x) => `${x.t.name || x.username} · 剩 ${x.t.remain} 场${x.t.skipNext ? '（下一场跳过）' : ''}`);
 
