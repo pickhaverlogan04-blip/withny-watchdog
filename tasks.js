@@ -182,15 +182,18 @@ function renderChoice(name, username) {
     text: `📺 ${name || username}\n选择录制方式：`,
     keyboard: [
       [
-        { text: '📹 录 1 场', callback_data: `a:${username}:1` },
+        { text: '🎬 录本场', callback_data: `a:${username}:1` },
+        { text: '⏭️ 录下一场', callback_data: `a:${username}:s` },
+      ],
+      [
+        { text: '📹 本场+下一场（2场）', callback_data: `a:${username}:2` },
         { text: '📹 录 3 场', callback_data: `a:${username}:3` },
       ],
       [
-        { text: '♾️ 长期', callback_data: `a:${username}:f` },
-        { text: '⏭️ 本场不录', callback_data: `a:${username}:s` },
+        { text: '♾️ 长期录制', callback_data: `a:${username}:f` },
+        { text: '🗑 删除任务', callback_data: `del:${username}` },
       ],
       [
-        { text: '📅 自定义场次', callback_data: `c:${username}` },
         { text: '✖️ 取消', callback_data: 'z' },
       ],
     ],
