@@ -272,6 +272,14 @@ async function main() {
   const store = new Store(REPO, PAT, REF);
   await store.load();
 
+  // 兼容旧格式：active 以前是 {uuid: username}，现在是 {username: {uuid, since}}
+  const normActive = {};
+  for (const [k, v] of Object.entries(store.data.active || {})) {
+    if (typeof v === 'string') normActive[v] = { uuid: k, since: Date.now() };
+    else normActive[k] = { uuid: v.uuid || '', since: v.since || Date.now() };
+  }
+  store.data.active = normActive;
+
   // 首次运行：把仓库变量里的预置主播转成长期任务
   if (!Object.keys(store.data.tasks).length && SEED_STREAMERS.length) {
     for (const u of SEED_STREAMERS) {
@@ -307,12 +315,14 @@ async function main() {
       // 2) 在播列表
       const live = await fetchLive();
       consecutiveErrors = 0;
-      const liveUuids = new Set(live.map((s) => s.uuid));
 
-      // 2a) 场次递减：已派发且不在播了 = 这一场结束
-      for (const [uuid, username] of Object.entries(store.data.active)) {
-        if (!liveUuids.has(uuid)) {
-          delete store.data.active[uuid];
+      // 2a) 主播不在播了 = 这一场结束。
+      //     按 username 判断而不是 uuid：主播断流重开后 uuid 会变，
+      //     但那是同一场，不能当成"结束了"去递减场次。
+      const liveUsernames = new Set(live.map((s) => (s.cast?.user?.username || '').toLowerCase()));
+      for (const username of Object.keys(store.data.active)) {
+        if (!liveUsernames.has(username)) {
+          delete store.data.active[username];
           const t = store.data.tasks[username];
           if (t && t.type === 'limited') {
             t.remain -= 1;
@@ -331,7 +341,16 @@ async function main() {
         const username = (s.cast?.user?.username || '').toLowerCase();
         const t = store.data.tasks[username];
         if (!t) continue;
-        if (store.data.active[s.uuid]) continue;
+        const act = store.data.active[username];
+        if (act) {
+          // 同一个主播正在录：断流重开由 record.js 自己重连，这里不重复派发。
+          // 只有超过 5.5 小时（GitHub 单 job 6 小时上限）才认为是卡死，放行重派。
+          const runningMin = (Date.now() - (act.since || 0)) / 60000;
+          if (runningMin < 330) continue;
+          log('active run older than 5.5h, allow re-dispatch');
+          delete store.data.active[username];
+          changed = true;
+        }
         if (t.skipNext) {
           t.skipNext = false;
           log('skip current stream by request');
@@ -342,7 +361,7 @@ async function main() {
 
         const ok = await dispatch(s);
         if (ok) {
-          store.data.active[s.uuid] = username;
+          store.data.active[username] = { uuid: s.uuid, since: Date.now() };
           dispatchFailures = 0;
           changed = true;
         } else {
