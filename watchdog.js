@@ -124,11 +124,17 @@ async function refreshList(store) {
   if (ui.listMessageId && ui.listChatId && ui.lastListText === text) return false;
 
   if (!ui.listChatId || !ui.listMessageId) {
+    // 重建前先把历史孤儿清单删掉，避免群里堆一圈「📋 录制清单」
+    const oldIds = Array.isArray(ui.allListIds) ? ui.allListIds : [];
+    for (const oldId of oldIds) {
+      if (oldId && oldId !== ui.listMessageId) await delMsg(TG_CHAT, oldId).catch(() => {});
+    }
     const m = await send(TG_CHAT, text, keyboard);
     if (!m.ok) { log('create list failed:', m.description); return false; }
     ui.listChatId = TG_CHAT;
     ui.listMessageId = m.result.message_id;
     ui.lastListText = text;
+    ui.allListIds = [...new Set([...(ui.allListIds || []), m.result.message_id])].slice(-10);
     await tg('pinChatMessage', { chat_id: TG_CHAT, message_id: ui.listMessageId, disable_notification: true });
     log('list created & pinned');
     return true;
@@ -361,10 +367,40 @@ async function selfDispatch() {
   log('self-dispatch', r.status);
 }
 
+/**
+ * 单实例保护：重启时"先起新的、再 cancel 旧的"会让两个实例短暂并存，
+ * 它们各自建一条清单 / 抢 Telegram 消息。启动前先等其它实例退干净。
+ */
+async function waitForSoloRun() {
+  const self = Number(process.env.GITHUB_RUN_ID || 0);
+  if (!self) return true;
+  for (let i = 0; i < 90; i++) {
+    try {
+      const r = await fetch(
+        `${GH_API}/repos/${RECORD_REPO}/actions/workflows/${encodeURIComponent(process.env.GITHUB_WORKFLOW || 'withny-watchdog.yml')}/runs?status=in_progress&per_page=20`,
+        { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${PAT}`, 'user-agent': 'withny-watchdog' }, signal: AbortSignal.timeout(20000) },
+      );
+      const j = await r.json();
+      const others = (j.workflow_runs || []).filter((x) => x.id !== self);
+      if (!others.length) {
+        if (i > 0) log('other instances gone, continue');
+        return true;
+      }
+      log('waiting for other watchdog instance(s):', others.map((x) => x.id).join(','));
+    } catch (e) {
+      log('solo check failed:', e.message);
+    }
+    await new Promise((r) => setTimeout(r, 10000));
+  }
+  log('WARN: still not solo after 15min, continue anyway');
+  return false;
+}
+
 // ---------------- main ----------------
 
 async function main() {
   if (!REPO || !PAT) throw new Error('GH_REPO / GH_PAT required');
+  await waitForSoloRun();
   const store = new Store(REPO, PAT, REF);
   await store.load();
 
