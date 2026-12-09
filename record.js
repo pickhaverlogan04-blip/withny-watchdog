@@ -1,21 +1,16 @@
 /**
- * withny 直播录制驱动（v2：主画面走 HLS，页面只负责评论栏）
+ * withny 直播录制驱动（v3）
  *
- * 为什么改：v1 把整页录屏当视频、HLS 当音频，但页面从 context 创建就开始录，
- * 而页面加载要十几秒 —— 开头十几秒是白屏，音频却已经是直播内容，音画必错位。
+ * 相比 v2 增加：
+ *  - 断流重连：主播卡了/OBS 重开导致 stream uuid 变化时，自动切到新 uuid 继续录，
+ *    等 15 分钟还等不到才判定真下播
+ *  - 声音自检：每 90 秒抽检已录分片，没有音频流或静音就自动重启 ffmpeg 重拉
+ *  - 修复失败会往 TG 发告警，不会闷着录一段没声音的视频
  *
- * v2 方案：
- *  - 视频+音频都来自 ffmpeg 直连的 IVS HLS（同一路，天然同步、原始 720p、AAC 原样 copy）
- *  - 浏览器只用来渲染右侧评论栏，录下来后裁出评论区域，合成时拼到主画面右边
- *  - 评论延迟几秒无所谓（评论本来就跟画面有延迟），但主画面绝不跑偏
- *
- * 产出：
- *  out/hls.ts        原始流（视频+音频）
- *  out/screen.webm   页面录像（全屏，用于裁评论栏）
- *  out/meta.json     标题/主播/crop 坐标
+ * 音画同源：视频+音频都来自 ffmpeg 直连的 IVS HLS（-c copy），天然同步
  */
 const { chromium } = require('playwright');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -23,14 +18,19 @@ const API = 'https://www.withny.fun/api';
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0';
 
-const UUID = process.env.STREAM_UUID || '';
+let UUID = process.env.STREAM_UUID || '';
 const USERNAME = process.env.STREAMER_USERNAME || '';
 const MAX_SEC = Number(process.env.MAX_SEC || 0);
 const OUT_DIR = process.env.OUT_DIR || 'out';
 const VIEW_W = Number(process.env.VIEW_W || 1440);
 const VIEW_H = Number(process.env.VIEW_H || 900);
+const TG_TOKEN = process.env.TG_BOT_TOKEN || '';
+const TG_CHAT = process.env.TG_CHAT_ID || '';
+const GAP_TOLERANCE_MS = Number(process.env.GAP_TOLERANCE_MIN || 15) * 60 * 1000;
+const AUDIO_CHECK_MS = 90 * 1000;
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function loadCookies() {
   const raw = process.env.WITHNY_COOKIES || '[]';
@@ -62,16 +62,16 @@ async function apiGet(pathname, cookies, timeoutMs = 20000) {
   return { status: r.status, text };
 }
 
-async function findLive(cookies) {
+/** 一次拉全量在播列表，本地按 uuid / username 过滤（省请求、避免竞态） */
+async function fetchLiveList(cookies) {
   const { status, text } = await apiGet('/streams/with-rooms', cookies);
   if (status !== 200) throw new Error('with-rooms http ' + status);
   const arr = JSON.parse(text);
-  if (UUID) return arr.find((s) => s.uuid === UUID) || null;
-  return arr.find((s) => (s.cast?.user?.username || '').toLowerCase() === USERNAME.toLowerCase()) || null;
+  return Array.isArray(arr) ? arr : [];
 }
 
-async function getPlaybackUrl(cookies) {
-  const { status, text } = await apiGet(`/streams/${UUID}/playback-url`, cookies);
+async function getPlaybackUrl(cookies, uuid) {
+  const { status, text } = await apiGet(`/streams/${uuid}/playback-url`, cookies);
   if (status === 401 || status === 403) return { error: `http ${status} Unauthorized (cookie expired)` };
   if (status !== 200) return { error: `http ${status} ${text.slice(0, 100)}` };
   try {
@@ -82,7 +82,6 @@ async function getPlaybackUrl(cookies) {
 }
 
 function startFfmpeg(url, outFile) {
-  // -c copy：视频音频都原样拷贝，音质零损失
   const args = [
     '-hide_banner', '-loglevel', 'warning', '-nostdin',
     '-user_agent', UA,
@@ -95,9 +94,95 @@ function startFfmpeg(url, outFile) {
   const p = spawn('ffmpeg', args, { stdio: ['ignore', 'inherit', 'pipe'] });
   p.stderr.on('data', (d) => {
     const s = d.toString();
-    if (/error|failed|401|403|corrupt/i.test(s)) log('ffmpeg:', s.trim().slice(0, 180));
+    if (/error|failed|401|403|corrupt/i.test(s)) log('ffmpeg:', s.trim().slice(0, 160));
   });
   return p;
+}
+
+/** 抽检一段 ts：有没有音频流、音量多少 */
+function probeAudio(file) {
+  try {
+    if (!fs.existsSync(file) || fs.statSync(file).size < 1_500_000) return { status: 'too-small' };
+  } catch {
+    return { status: 'stat-fail' };
+  }
+  let hasAudio = false;
+  try {
+    const out = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', file], {
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    hasAudio = out.trim().length > 0;
+  } catch {
+    return { status: 'probe-fail' };
+  }
+  if (!hasAudio) return { status: 'no-audio' };
+  try {
+    execFileSync('ffmpeg', ['-hide_banner', '-i', file, '-af', 'volumedetect', '-f', 'null', '-'], {
+      encoding: 'utf8',
+      timeout: 60000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { status: 'unknown' };
+  } catch (e) {
+    const text = String(e.stderr || '') + String(e.stdout || '');
+    const m = text.match(/mean_volume:\s*(-?[\d.]+)/);
+    if (!m) return { status: 'unknown' }; // 探测失败 ≠ 静音，绝不动手
+    const mean = Number(m[1]);
+    return { status: mean <= -80 ? 'silent' : 'ok', mean };
+  }
+}
+
+async function tgNotify(text) {
+  if (!TG_TOKEN || !TG_CHAT) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${TG_TOKEN}/sendMessage`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ chat_id: TG_CHAT, text, disable_web_page_preview: true }),
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch (e) {
+    log('tg notify failed:', e.message);
+  }
+}
+
+/**
+ * 录制结束后释放 watchdog 里的 active 记录。
+ * 不释放的话，watchdog 会以为「这个主播还在录」，最长 5.5 小时不再派发 —— 那就漏录了。
+ */
+async function releaseActive(username) {
+  const PAT = process.env.GH_PAT;
+  const REPO = process.env.GH_REPO;
+  if (!PAT || !REPO || !username) return;
+  const key = username.toLowerCase();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const get = await fetch(`https://api.github.com/repos/${REPO}/contents/tasks.json`, {
+        headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${PAT}`, 'user-agent': 'withny-record' },
+        signal: AbortSignal.timeout(20000),
+      });
+      if (get.status !== 200) return;
+      const j = await get.json();
+      const data = JSON.parse(Buffer.from(j.content, 'base64').toString('utf8'));
+      if (!data.active || !data.active[key]) return;
+      delete data.active[key];
+      const content = Buffer.from(JSON.stringify(data, null, 2)).toString('base64');
+      const put = await fetch(`https://api.github.com/repos/${REPO}/contents/tasks.json`, {
+        method: 'PUT',
+        headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${PAT}`, 'user-agent': 'withny-record', 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'release active after record', content, sha: j.sha, branch: 'main' }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (put.ok) {
+        log('released active for', key);
+        return;
+      }
+    } catch (e) {
+      log('release active attempt failed:', e.message);
+    }
+    await sleep(2000);
+  }
 }
 
 async function dismissPopups(page) {
@@ -119,7 +204,6 @@ async function dismissPopups(page) {
   } catch {}
 }
 
-/** 量出右侧评论栏的屏幕坐标（用于事后 crop） */
 async function measureChatBox(page) {
   const box = await page.evaluate(() => {
     const pick = (el) => {
@@ -128,7 +212,6 @@ async function measureChatBox(page) {
       if (r.height < 400) return null;
       return { x: Math.round(Math.max(0, r.x)), y: Math.round(Math.max(0, r.y)), w: Math.round(r.width), h: Math.round(r.height) };
     };
-    // 首选：稳定的评论 feed 结构，往上找整栏
     const feed = document.querySelector('.p-comment-feed');
     if (feed) {
       let el = feed;
@@ -138,7 +221,6 @@ async function measureChatBox(page) {
         el = el.parentElement;
       }
     }
-    // 备选：文本启发式，取面积最大的右栏
     const cands = [];
     for (const el of document.querySelectorAll('div, aside, section')) {
       const t = el.innerText || '';
@@ -153,7 +235,6 @@ async function measureChatBox(page) {
   return box;
 }
 
-/** 反复等评论栏出现（页面加载慢是常态） */
 async function waitChatBox(page, tries, intervalMs) {
   for (let i = 0; i < tries; i++) {
     const box = await measureChatBox(page);
@@ -168,41 +249,44 @@ async function main() {
   const cookies = loadCookies();
   if (!UUID) throw new Error('STREAM_UUID required');
 
-  log('stream:', UUID, 'username:', USERNAME);
-
-  const live = await findLive(cookies).catch((e) => {
-    log('findLive failed:', e.message);
-    return null;
-  });
+  let live = (await fetchLiveList(cookies).catch(() => [])).find((s) => s.uuid === UUID) || null;
+  if (!live && USERNAME) {
+    const list = await fetchLiveList(cookies).catch(() => []);
+    live = list.find((s) => (s.cast?.user?.username || '').toLowerCase() === USERNAME.toLowerCase()) || null;
+    if (live) UUID = live.uuid;
+  }
   if (!live) {
     log('stream is not live, abort (no junk output)');
     fs.writeFileSync(path.join(OUT_DIR, 'meta.json'), JSON.stringify({ live: false, uuid: UUID }));
-    // 让 workflow 知道这是"正常跳过"（排队到轮次时主播已下播），不是录制失败
-    fs.writeFileSync(path.join(OUT_DIR, 'skipped.json'), JSON.stringify({ reason: 'not_live', uuid: UUID, at: new Date().toISOString() }));
+    fs.writeFileSync(path.join(OUT_DIR, 'skipped.json'), JSON.stringify({ reason: 'not_live', at: new Date().toISOString() }));
     return 0;
   }
+
+  let streamUsername = live.cast?.user?.username || USERNAME;
   const meta = {
     uuid: UUID,
-    username: live.cast?.user?.username || USERNAME,
+    username: streamUsername,
     name: live.cast?.user?.name || '',
     title: live.title || '',
     startedAt: live.startedAt,
     thumbnailUrl: live.thumbnailUrl,
     streamingMethod: live.streamingMethod,
     live: true,
+    reconnects: 0,
+    audioFixes: 0,
+    segments: [],
   };
   fs.writeFileSync(path.join(OUT_DIR, 'meta.json'), JSON.stringify(meta, null, 2));
-  // 公开仓库里日志是公开的：只打印 uuid 前缀，不打印标题/主播名
   log('stream ready:', UUID.slice(0, 8), 'method:', meta.streamingMethod || '?');
 
-  // ---- 1) 先起 ffmpeg（音画唯一可信源）----
-  const hlsPath = path.join(OUT_DIR, 'hls.ts');
+  // ---- ffmpeg 管理 ----
+  let partIndex = 0;
   let ff = null;
   let ffRunning = false;
-  let ffRestarts = 0;
+  let currentFile = path.join(OUT_DIR, 'hls.ts');
 
   const startHls = async (file) => {
-    const pb = await getPlaybackUrl(cookies);
+    const pb = await getPlaybackUrl(cookies, UUID);
     if (!pb.url) {
       log('playback-url failed:', pb.error);
       if (/401/.test(pb.error || '')) {
@@ -212,9 +296,9 @@ async function main() {
       }
       return false;
     }
-    log('hls url ok (host:', new URL(pb.url).host, ')');
     ff = startFfmpeg(pb.url, file);
     ffRunning = true;
+    currentFile = file;
     ff.on('exit', (code) => {
       ffRunning = false;
       log('ffmpeg exited code=', code);
@@ -222,9 +306,21 @@ async function main() {
     return true;
   };
 
-  if (!(await startHls(hlsPath))) throw new Error('cannot get playback url');
+  const restartFfmpeg = async (reason) => {
+    try { ff && ff.kill('SIGINT'); } catch {}
+    for (let i = 0; i < 10 && ffRunning; i++) await sleep(1000);
+    try { if (ffRunning) ff.kill('SIGKILL'); } catch {}
+    partIndex++;
+    const file = path.join(OUT_DIR, `hls_part${partIndex}.ts`);
+    log(`restart ffmpeg #${partIndex} (${reason})`);
+    const ok = await startHls(file);
+    if (ok) meta.segments.push({ part: partIndex, at: new Date().toISOString(), reason });
+    return ok;
+  };
 
-  // ---- 2) 浏览器只负责评论栏 ----
+  if (!(await startHls(currentFile))) throw new Error('cannot get playback url');
+
+  // ---- 浏览器只负责评论栏 ----
   const recordDir = path.join(OUT_DIR, 'video');
   fs.mkdirSync(recordDir, { recursive: true });
   const browser = await chromium.launch({
@@ -250,100 +346,126 @@ async function main() {
       ...(c.expires && c.expires > 0 ? { expires: c.expires } : {}),
     })),
   );
-
   const page = await context.newPage();
-  const target = `https://www.withny.fun/channels/${encodeURIComponent(meta.username)}`;
-  log('open page:', target);
-  await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch((e) => log('goto err', e.message));
+  const channelUrl = `https://www.withny.fun/channels/${encodeURIComponent(streamUsername)}`;
+  log('open page:', '/channels/' + '…');
+  await page.goto(channelUrl, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch((e) => log('goto err', e.message));
   await page.waitForTimeout(6000);
-
-  // 关弹窗（年龄确认/アイテム連動）——多来几轮，弹窗有时晚出现
   for (let i = 0; i < 3; i++) {
     await dismissPopups(page);
     await page.waitForTimeout(2500);
   }
 
-  // 等评论栏真的出现：先等 90 秒，没出来再等 90 秒（页面首次加载慢是常态）
   let chatBox = await waitChatBox(page, 30, 3000);
   if (!chatBox) {
-    log('chat box still missing after 90s, retry another 90s...');
+    log('chat box missing after 90s, retry 90s...');
     chatBox = await waitChatBox(page, 30, 3000);
   }
-  // 高度截到 720：保证合成时 1:1 不缩放，评论字号保持原生大小
   if (chatBox && chatBox.h > 720) chatBox.h = 720;
-  log('chat box:', JSON.stringify(chatBox));
   if (chatBox) {
     meta.chatCrop = chatBox;
     fs.writeFileSync(path.join(OUT_DIR, 'meta.json'), JSON.stringify(meta, null, 2));
+    log('chat box ok');
   } else {
-    // 测不到就明确降级：合成时只用 HLS（无评论但音画绝对同步），
-    // 绝不退回"整页录像+HLS音轨"——那样音画必然错位
-    log('WARN: chat box not found -> will output HLS-only (no chat, no desync)');
+    log('WARN: chat box not found -> HLS-only (no desync)');
   }
   await page.screenshot({ path: path.join(OUT_DIR, 'page-shot.png') }).catch(() => {});
 
-  // 页面视频让它继续播（驱动评论订阅），但静音，不影响音轨来源
-  const videoInfo = await page
-    .evaluate(() => [...document.querySelectorAll('video')].map((v) => ({ rs: v.readyState, paused: v.paused, w: v.videoWidth, h: v.videoHeight })))
-    .catch(() => []);
-  log('page video:', JSON.stringify(videoInfo));
-
   const popupTimer = setInterval(() => dismissPopups(page).catch(() => {}), 60000);
 
-  // ---- 3) 监控 ----
+  // ---- 监控循环 ----
   const t0 = Date.now();
   let lastLiveCheck = 0;
+  let lastAudioCheck = 0;
+  let lastSeenLiveAt = Date.now();
+  let silentCount = 0;
+  let notifiedSilent = false;
+
   for (;;) {
-    await new Promise((r) => setTimeout(r, 15000));
+    await sleep(15000);
     const elapsed = Math.floor((Date.now() - t0) / 1000);
-    if (MAX_SEC > 0 && elapsed >= MAX_SEC) {
-      log('reach MAX_SEC', MAX_SEC, 'stop');
-      break;
-    }
-    if (elapsed > 6 * 3600) {
-      log('reach 6h hard limit');
-      break;
-    }
+    if (MAX_SEC > 0 && elapsed >= MAX_SEC) { log('reach MAX_SEC', MAX_SEC); break; }
+    if (elapsed > 6 * 3600) { log('reach 6h hard limit'); break; }
+    if (elapsed % 300 < 15) log('recording...', elapsed + 's');
 
+    // ffmpeg 挂了就拉起
     if (!ffRunning) {
-      ffRestarts++;
-      if (ffRestarts > 30) {
-        log('too many ffmpeg restarts, stop');
-        break;
-      }
-      log('restart ffmpeg #', ffRestarts);
-      const ok2 = await startHls(path.join(OUT_DIR, `hls_part${ffRestarts}.ts`));
-      if (!ok2) log('restart failed');
-      await new Promise((r) => setTimeout(r, 3000));
+      log('ffmpeg not running, restart');
+      await restartFfmpeg('ffmpeg-exited');
+      await sleep(3000);
+      continue;
     }
 
+    // 每 60 秒看主播还在不在（uuid 变了 = 断流重开）
     if (Date.now() - lastLiveCheck > 60000) {
       lastLiveCheck = Date.now();
       try {
-        const stillOnline = await findLive(cookies);
-        if (!stillOnline) {
-          log('stream ended (not in with-rooms)');
-          break;
+        const list = await fetchLiveList(cookies);
+        const byUuid = list.find((s) => s.uuid === UUID);
+        if (byUuid) {
+          lastSeenLiveAt = Date.now();
+        } else {
+          const byName = list.find((s) => (s.cast?.user?.username || '').toLowerCase() === streamUsername.toLowerCase());
+          if (byName && byName.uuid !== UUID) {
+            log('stream reconnected with new uuid -> switching & keep recording');
+            UUID = byName.uuid;
+            streamUsername = byName.cast?.user?.username || streamUsername;
+            meta.uuid = UUID;
+            meta.reconnects = (meta.reconnects || 0) + 1;
+            meta.segments.push({ reconnect: true, at: new Date().toISOString(), newUuid: UUID });
+            fs.writeFileSync(path.join(OUT_DIR, 'meta.json'), JSON.stringify(meta, null, 2));
+            lastSeenLiveAt = Date.now();
+            await restartFfmpeg('stream-reconnected-new-uuid');
+          } else {
+            const gapSec = Math.floor((Date.now() - lastSeenLiveAt) / 1000);
+            if (gapSec * 1000 > GAP_TOLERANCE_MS) {
+              log(`stream ended (offline ${gapSec}s > tolerance)`);
+              break;
+            }
+            log(`stream temporarily offline (${gapSec}s), waiting for reconnect...`);
+          }
         }
       } catch (e) {
         log('live check failed:', e.message);
       }
+      // 页面被踢回首页就重载
       try {
         if (!page.url().includes('/channels/')) {
           log('page navigated away, reload');
-          await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+          await page.goto(channelUrl, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
           await page.waitForTimeout(4000);
           await dismissPopups(page);
         }
       } catch {}
     }
-    if (elapsed % 300 < 15) log('recording...', elapsed + 's');
+
+    // 每 90 秒抽检声音：没音轨/静音就自动重拉
+    if (Date.now() - lastAudioCheck > AUDIO_CHECK_MS) {
+      lastAudioCheck = Date.now();
+      const v = probeAudio(currentFile);
+      log('audio probe:', v.status, v.mean !== undefined ? `mean=${v.mean}dB` : '');
+      if (v.status === 'no-audio' || v.status === 'silent') {
+        silentCount++;
+        meta.audioFixes = silentCount;
+        fs.writeFileSync(path.join(OUT_DIR, 'meta.json'), JSON.stringify(meta, null, 2));
+        if (silentCount <= 5) {
+          log(`AUDIO PROBLEM (${v.status}), auto-fix attempt ${silentCount}`);
+          await restartFfmpeg(`audio-${v.status}`);
+        } else if (!notifiedSilent) {
+          notifiedSilent = true;
+          log('audio still broken after 5 fixes, notify');
+          await tgNotify('⚠️ withny 录制：连续 5 次自动修复后仍然没有声音。直播源可能本身无音频，已继续录制但请留意。');
+        }
+      } else {
+        silentCount = 0;
+      }
+    }
   }
 
   clearInterval(popupTimer);
   log('stopping ffmpeg');
   try { ff && ff.kill('SIGINT'); } catch {}
-  for (let i = 0; i < 12 && ffRunning; i++) await new Promise((r) => setTimeout(r, 1000));
+  for (let i = 0; i < 12 && ffRunning; i++) await sleep(1000);
   try { if (ffRunning) { log('ffmpeg still alive, SIGKILL'); ff.kill('SIGKILL'); } } catch {}
 
   log('closing browser (flush video)');
@@ -354,10 +476,10 @@ async function main() {
   if (webms.length) {
     fs.renameSync(path.join(recordDir, webms[0]), path.join(OUT_DIR, 'screen.webm'));
     log('screen.webm size:', fs.statSync(path.join(OUT_DIR, 'screen.webm')).size);
-  } else {
-    log('no page video recorded');
   }
-  log('hls.ts size:', fs.existsSync(hlsPath) ? fs.statSync(hlsPath).size : 0);
+  fs.writeFileSync(path.join(OUT_DIR, 'meta.json'), JSON.stringify(meta, null, 2));
+  log('reconnects:', meta.reconnects, 'audioFixes:', meta.audioFixes);
+  await releaseActive(streamUsername).catch(() => {});
   return 0;
 }
 
