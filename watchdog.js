@@ -35,10 +35,9 @@ let lastAlertAt = 0;
 // ---------------- withny ----------------
 
 async function fetchLive() {
-  const r = await fetch(`${API}/streams/with-rooms`, {
+  const r = await fetchT(`${API}/streams/with-rooms`, {
     headers: { 'user-agent': UA, accept: 'application/json', referer: 'https://www.withny.fun/' },
-    signal: AbortSignal.timeout(15000),
-  });
+  }, 15000);
   if (!r.ok) throw new Error('with-rooms http ' + r.status);
   const arr = await r.json();
   return Array.isArray(arr) ? arr : [];
@@ -85,15 +84,29 @@ async function checkAuth() {
 
 // ---------------- telegram ----------------
 
+/**
+ * 带硬超时的 fetch。
+ * AbortSignal.timeout 在 undici 上偶发兜不住（整个 watchdog 卡在某个请求上，
+ * 表现为日志停住、开播检测全停），所以统一用 AbortController + 定时器。
+ */
+async function fetchT(url, opts = {}, ms = 20000) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => { try { ac.abort(); } catch {} }, ms);
+  try {
+    return await fetch(url, { ...opts, signal: ac.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function tg(method, body) {
   if (!TG_TOKEN) return { ok: false, description: 'no token' };
   try {
-    const r = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/${method}`, {
+    const r = await fetchT(`https://api.telegram.org/bot${TG_TOKEN}/${method}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(20000),
-    });
+    }, 15000);
     return await r.json().catch(() => ({ ok: r.ok }));
   } catch (e) {
     return { ok: false, description: e.message };
@@ -169,7 +182,7 @@ async function refreshList(store) {
       ...(kb ? { reply_markup: kb } : { reply_markup: { inline_keyboard: [] } }),
       disable_web_page_preview: true,
     });
-    if (e.ok) { ui.lastListText = text; return false; }
+    if (e.ok) { ui.lastListText = text; log('list refreshed'); return false; }
     if (/not modified/i.test(e.description || '')) { ui.lastListText = text; return false; }
     if (/not found|message to edit|MESSAGE_ID_INVALID/i.test(e.description || '')) {
       log('list message gone, recreate');
@@ -369,9 +382,10 @@ async function tgLoop(store, onSave) {
   let offset = store.data.offset || 0;
   for (;;) {
     try {
-      const r = await fetch(
+      const r = await fetchT(
         `https://api.telegram.org/bot${TG_TOKEN}/getUpdates?offset=${offset + 1}&timeout=25&limit=20&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D`,
-        { signal: AbortSignal.timeout(45000) },
+        {},
+        45000,
       );
       const j = await r.json();
       if (!j.ok) { log('getUpdates failed:', j.description); await sleep(3000); continue; }
@@ -572,7 +586,7 @@ async function main() {
         }
       }
 
-      if (round % 20 === 0) log(`round ${round}: live=${live.length} tasks=${Object.keys(store.data.tasks).length} active=${Object.keys(store.data.active).length}`);
+      if (round % 4 === 0) log(`round ${round}: live=${live.length} tasks=${Object.keys(store.data.tasks).length} active=${Object.keys(store.data.active).length}`);
     } catch (e) {
       consecutiveErrors++;
       log(`round ${round}: error ${e.message} (x${consecutiveErrors})`);
