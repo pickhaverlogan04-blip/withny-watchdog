@@ -575,6 +575,49 @@ async function main() {
 
       const liveUsernames = new Set(live.map((s) => (s.cast?.user?.username || '').toLowerCase()));
 
+      // 主播下播：不立刻收尾，先标成「上传中」，等 record run 真正结束（转码+传群完成）
+      for (const username of Object.keys(store.data.active)) {
+        if (!liveUsernames.has(username)) {
+          const act = store.data.active[username];
+          if (act.phase !== 'uploading') {
+            act.phase = 'uploading';
+            act.endedAt = Date.now();
+            log('stream ended -> uploading');
+            changed = true;
+          }
+        }
+      }
+
+      // 上传完成检测：标记为 uploading 且已经等了 60 秒以上、同时没有任何 record run 在跑，才算传完
+      const uploadingNow = Object.keys(store.data.active).filter((u) => store.data.active[u].phase === 'uploading');
+      if (uploadingNow.length) {
+        const oldEnough = uploadingNow.filter((u) => Date.now() - (store.data.active[u].endedAt || 0) > 60000);
+        if (oldEnough.length) {
+          try {
+            const rr = await fetchT(
+              `${GH_API}/repos/${RECORD_REPO}/actions/workflows/${encodeURIComponent(WORKFLOW)}/runs?status=in_progress&per_page=10`,
+              { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${PAT}`, 'user-agent': 'withny-watchdog' } },
+              15000,
+            );
+            const jj = await rr.json();
+            if ((jj.workflow_runs || []).length === 0) {
+              for (const u of oldEnough) {
+                const t = store.data.tasks[u];
+                delete store.data.active[u];
+                if (t && t.type === 'limited') {
+                  t.remain -= 1;
+                  if (t.remain <= 0) delete store.data.tasks[u];
+                }
+                log('upload finished, task closed:', t?.name || u);
+              }
+              changed = true;
+            }
+          } catch (e) {
+            log('upload state check failed:', e.message);
+          }
+        }
+      }
+
       // 自愈：active 有记录但实际没有任何录制 run 在跑（run 被取消/崩溃/手动中断），
       // 清掉 active 让它重新派发，否则会一直空等 5.5 小时不录
       if (round % 10 === 5 && Object.keys(store.data.active).length) {
@@ -606,21 +649,8 @@ async function main() {
           changed = true;
         }
       }
-      for (const username of Object.keys(store.data.active)) {
-        if (!liveUsernames.has(username)) {
-          delete store.data.active[username];
-          const t = store.data.tasks[username];
-          if (t && t.type === 'limited') {
-            t.remain -= 1;
-            log(`stream ended, remain -> ${t.remain}`);
-            if (t.remain <= 0) {
-              delete store.data.tasks[username];
-              log('task finished, removed');
-            }
-          }
-          changed = true;
-        }
-      }
+      // 注：下播后的收尾（转 uploading → 上传完成后递减场次）已在上面统一处理，
+      // 这里不再直接删除 active，否则会跳过「📤 上传中」状态
 
       for (const s of live) {
         const username = (s.cast?.user?.username || '').toLowerCase();
