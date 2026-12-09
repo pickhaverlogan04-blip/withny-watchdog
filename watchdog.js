@@ -375,12 +375,25 @@ async function handleCallback(store, cq) {
       await sendTemp(chatId, '当前没有在录这个主播');
       return false;
     }
+    // 幂等：已经请求过就不要再重复发消息、也不要重复写
+    if (act.stopping || store.data.ui?.stop?.uuid === act.uuid) {
+      log('stop already requested, ignore duplicate');
+      return false;
+    }
     // 只写停止标记：record.js 检测到后会正常收尾，转码和传群照常执行，不丢已录内容
     store.data.ui.stop = { uuid: act.uuid, username, at: Date.now() };
+    act.stopping = true;
     changed = true;
     log('stop requested for', username, 'uuid', String(act.uuid).slice(0, 8));
     await sendTemp(chatId, `⏹ 已通知结束录制，已录部分会正常转码并传到群里`);
+    ui.view = 'list';
+    ui.lastListText = null;
+    ui.lastEditAt = 0;
+    await refreshList(store);
     return true;
+  }
+  if (data === 'noop') {
+    return false;
   }
   if (data.startsWith('del:')) {
     const username = data.slice(4);
@@ -646,6 +659,7 @@ async function main() {
           if (act.phase !== 'uploading') {
             act.phase = 'uploading';
             act.endedAt = Date.now();
+            delete act.stopping;
             // 这场已经结束，清掉停止标记，避免影响下一场
             if (store.data.ui?.stop?.uuid === act.uuid) delete store.data.ui.stop;
             log('stream ended -> uploading');
