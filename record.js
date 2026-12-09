@@ -415,6 +415,21 @@ async function main() {
             fs.writeFileSync(path.join(OUT_DIR, 'meta.json'), JSON.stringify(meta, null, 2));
             lastSeenLiveAt = Date.now();
             await restartFfmpeg('stream-reconnected-new-uuid');
+            // 页面这时通常停在「配信は終了しました」，要重新加载评论栏才会继续滚动
+            try {
+              await page.goto(channelUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+              await page.waitForTimeout(5000);
+              await dismissPopups(page);
+              const nb = await measureChatBox(page);
+              if (nb) {
+                if (nb.h > 720) nb.h = 720;
+                meta.chatCrop = nb;
+                fs.writeFileSync(path.join(OUT_DIR, 'meta.json'), JSON.stringify(meta, null, 2));
+                log('chat box refreshed after reconnect');
+              }
+            } catch (e) {
+              log('page reload after reconnect failed:', e.message);
+            }
           } else {
             const gapSec = Math.floor((Date.now() - lastSeenLiveAt) / 1000);
             if (gapSec * 1000 > GAP_TOLERANCE_MS) {
