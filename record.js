@@ -426,7 +426,10 @@ async function main() {
     await sleep(15000);
     const elapsed = Math.floor((Date.now() - t0) / 1000);
     if (MAX_SEC > 0 && elapsed >= MAX_SEC) { log('reach MAX_SEC', MAX_SEC); break; }
-    if (elapsed > 6 * 3600) { log('reach 6h hard limit'); break; }
+    // GitHub Actions 单个 job 硬上限 6 小时。必须提前收尾，给转码 + 上传留够时间——
+    // 否则撞上限被 cancel，后面步骤全跳过，已录内容直接丢（七猫那场 5h55m 就是这么没的）。
+    // 5 小时主动结束：转码通常 <30 秒，上传 1.5GB 约 2 分钟，余量充足。
+    if (elapsed > 5 * 3600) { log('reach 5h soft limit, finish to leave time for transcode+upload'); break; }
 
     // 每 20 秒看有没有收到「结束录制」指令：正常收尾，后续转码/上传照常
     if (Date.now() - lastStopCheck > 20000) {
