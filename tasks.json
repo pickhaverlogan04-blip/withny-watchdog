@@ -31,12 +31,17 @@
       "phase": "uploading",
       "endedAt": 1796915573271,
       "phaseText": "等待主播下播确认"
+    },
+    "amasaki_chil_lva": {
+      "uuid": "135a0b77-ddbe-47e4-9a25-5dc6b2bebff8",
+      "since": 1796917297406,
+      "title": "今年最後のおしがまします♡"
     }
   },
   "ui": {
     "listChatId": "-1006069138376",
     "listMessageId": 66,
-    "lastListText": "📋 录制清单\n\n📤 上传中 1\n1. 七猫ちゃん🐈💕 · 等待主播下播确认（已 28 分钟）\n\n♾️ 长期 1\n2. めるちゃん\n\n⏰ 临时 1\n3. 甘咲ちる · 剩 1 场",
+    "lastListText": "📋 录制清单\n\n🔴 正在录制 1\n1. 甘咲ちる · 今年最後のおしがまします♡ · 已录 0 秒\n\n📤 上传中 1\n2. 七猫ちゃん🐈💕 · 等待主播下播确认（已 28 分钟）\n\n♾️ 长期 1\n3. めるちゃん",
     "allListIds": [
       66
     ],
@@ -120,7 +125,7 @@
       }
     ],
     "view": "list",
-    "lastEditAt": 1796917280211,
+    "lastEditAt": 1796917297407,
     "pendingNames": {
       "77neko_ch": "七猫ちゃん🐈💕",
       "amasaki_chil_lva": "甘咲ちる"
