@@ -547,6 +547,7 @@ async function gh(pathname, opts = {}) {
 
 async function dispatch(stream) {
   const body = { ref: REF, inputs: { stream_uuid: stream.uuid } };
+  const before = Date.now() - 5000;
   const r = await gh(`/repos/${RECORD_REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
     method: 'POST',
     body: JSON.stringify(body),
@@ -557,18 +558,23 @@ async function dispatch(stream) {
     return null;
   }
   log('dispatched', stream.uuid.slice(0, 8) + '…');
-  // 立刻取回刚创建的 run id 写进 active —— 之后靠它精确对账。
-  // 否则「有 active 但没 run」的场次会一直卡着不再重派（甘咲那次就是这么漏录的）
-  try {
-    const rr = await gh(`/repos/${RECORD_REPO}/actions/runs?per_page=1`);
-    const jj = JSON.parse(rr.text);
-    const run = (jj.workflow_runs || [])[0];
-    if (run) log('run id', run.id, run.status);
-    return run ? run.id : true;
-  } catch (e) {
-    log('fetch run id failed:', e.message);
-    return true;
+  // 取回刚创建的 run id 写进 active，靠它精确对账。
+  // 并发派发时不能只看 per_page=1，要按创建时间挑本次新建的那个
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const rr = await gh(`/repos/${RECORD_REPO}/actions/runs?per_page=5`);
+      const jj = JSON.parse(rr.text);
+      const run = (jj.workflow_runs || []).find((x) => new Date(x.created_at).getTime() >= before);
+      if (run) {
+        log('run id', run.id, run.status);
+        return run.id;
+      }
+    } catch (e) {
+      log('fetch run id failed:', e.message);
+    }
+    await new Promise((res) => setTimeout(res, 2000));
   }
+  return true;
 }
 
 async function selfDispatch() {
