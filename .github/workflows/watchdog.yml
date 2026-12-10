@@ -23,7 +23,8 @@ jobs:
       - name: Watch
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
-          GH_REPO: ${{ github.repository }}
+          GH_REPO: pickhaverlogan04-blip/withny-record
+          RECORD_REPO: pickhaverlogan04-blip/withny-watchdog
           GH_REF: ${{ github.ref_name }}
           GITHUB_WORKFLOW: withny-watchdog.yml
           RECORD_WORKFLOW: record.yml
