@@ -56,6 +56,14 @@ jobs:
           FILE=""
           if [ -s out/recording_with_chat.mp4 ]; then FILE=out/recording_with_chat.mp4; else FILE=out/recording_main.mp4; fi
           if [ ! -s "$FILE" ]; then echo "no video found"; ls -la out; exit 1; fi
+          # 纯音频直播的录像没有视频流，补黑屏视频再发
+          HASV=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_type -of csv=p=0 "$FILE" 2>/dev/null | head -1)
+          if [ -z "$HASV" ]; then
+            echo "no video stream -> padding with black video"
+            ffmpeg -y -hide_banner -loglevel error -f lavfi -i "color=c=black:s=1280x720:r=30" -i "$FILE" \
+              -shortest -c:v libx264 -preset veryfast -crf 28 -c:a copy /tmp/padded.mp4 || true
+            if [ -s /tmp/padded.mp4 ]; then FILE=/tmp/padded.mp4; fi
+          fi
           SIZE=$(stat -c%s "$FILE"); echo "upload $FILE ($SIZE bytes)"
           META=out/meta.json
           NAME=$(jq -r '.name // .username // ""' $META 2>/dev/null || echo "")
