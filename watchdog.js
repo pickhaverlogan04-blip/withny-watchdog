@@ -552,9 +552,23 @@ async function dispatch(stream) {
     body: JSON.stringify(body),
     headers: { 'content-type': 'application/json' },
   });
-  if (r.status >= 300) log('dispatch FAILED', r.status, r.text.slice(0, 200));
-  else log('dispatched', stream.uuid.slice(0, 8) + '…');
-  return r.status < 300;
+  if (r.status >= 300) {
+    log('dispatch FAILED', r.status, r.text.slice(0, 200));
+    return null;
+  }
+  log('dispatched', stream.uuid.slice(0, 8) + '…');
+  // 立刻取回刚创建的 run id 写进 active —— 之后靠它精确对账。
+  // 否则「有 active 但没 run」的场次会一直卡着不再重派（甘咲那次就是这么漏录的）
+  try {
+    const rr = await gh(`/repos/${RECORD_REPO}/actions/runs?per_page=1`);
+    const jj = JSON.parse(rr.text);
+    const run = (jj.workflow_runs || [])[0];
+    if (run) log('run id', run.id, run.status);
+    return run ? run.id : true;
+  } catch (e) {
+    log('fetch run id failed:', e.message);
+    return true;
+  }
 }
 
 async function selfDispatch() {
@@ -766,14 +780,29 @@ async function main() {
             15000,
           );
           const jj = await rr.json();
-          const running = (jj.workflow_runs || []).length;
-          if (running === 0) {
-            log('active exists but no record run in progress -> reset active, will re-dispatch');
-            store.data.active = {};
-            changed = true;
-          } else {
-            log('active health: ' + running + ' record run(s) in progress');
+          const runningIds = new Set((jj.workflow_runs || []).map((r) => r.id));
+          let cleared = 0;
+          // 逐个对账：某场 active 的 run 已经不在了（崩溃/被取消/超时）→ 清掉让它重新派发。
+          // 之前只判断「全局有没有 run 在跑」，导致一场 run 占着、另一场 active 永远卡死（甘咲那次）
+          for (const [u, act] of Object.entries(store.data.active)) {
+            if (act.phase === 'uploading') continue;
+            if (act.runId && !runningIds.has(act.runId)) {
+              log(`self-heal: ${u} run ${act.runId} is gone, reset for re-dispatch`);
+              delete store.data.active[u];
+              cleared++;
+            }
           }
+          // 兼容没有 runId 的旧记录：一个 run 都没有就全清
+          if (runningIds.size === 0) {
+            for (const u of Object.keys(store.data.active)) {
+              if (store.data.active[u].phase !== 'uploading' && !store.data.active[u].runId) {
+                delete store.data.active[u];
+                cleared++;
+              }
+            }
+          }
+          if (cleared) changed = true;
+          else log('active health: ' + runningIds.size + ' record run(s) in progress, active=' + Object.keys(store.data.active).length);
         } catch (e) {
           log('active health check failed:', e.message);
         }
@@ -824,7 +853,12 @@ async function main() {
 
         const ok = await dispatch(s);
         if (ok) {
-          store.data.active[username] = { uuid: s.uuid, since: Date.now(), title: s.title || '' };
+          store.data.active[username] = {
+            uuid: s.uuid,
+            since: Date.now(),
+            title: s.title || '',
+            runId: typeof ok === 'number' ? ok : undefined,
+          };
           dispatchFailures = 0;
           changed = true;
         } else {
