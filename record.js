@@ -418,6 +418,7 @@ async function main() {
   let lastAudioCheck = 0;
   let lastSeenLiveAt = Date.now();
   let liveCheckFails = 0;
+  let ffRestartFails = 0;
   let silentCount = 0;
   let notifiedSilent = false;
   let lastStopCheck = Date.now();
@@ -441,11 +442,17 @@ async function main() {
     }
     if (elapsed % 300 < 15) log('recording...', elapsed + 's');
 
-    // ffmpeg 挂了就拉起
+    // ffmpeg 挂了就拉起；拿不到 playback-url（多半是主播已下播）时不要每 3 秒空转重试
     if (!ffRunning) {
-      log('ffmpeg not running, restart');
-      await restartFfmpeg('ffmpeg-exited');
-      await sleep(3000);
+      const okRestart = await restartFfmpeg('ffmpeg-exited');
+      if (okRestart === false) {
+        ffRestartFails++;
+        log(`ffmpeg restart failed x${ffRestartFails} (probably stream ended, waiting for live check)`);
+        await sleep(10000);
+      } else {
+        ffRestartFails = 0;
+        await sleep(3000);
+      }
       continue;
     }
 
