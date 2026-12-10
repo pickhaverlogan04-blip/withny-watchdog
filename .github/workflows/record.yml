@@ -219,6 +219,10 @@ jobs:
           TITLE=$(jq -r '.title // ""' $META 2>/dev/null || echo "")
           DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
           CAP="#${NAME} | ${TITLE} | ${DATE}"
+          # 超过 5 小时被主动截断的场次会分段上传，标注一下避免看视频的人困惑
+          if [ "$(jq -r '.truncated // false' $META 2>/dev/null)" = "true" ]; then
+            CAP="${CAP} | 超5小时分段"
+          fi
 
           DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$FILE" | cut -d. -f1)
           THUMB=/tmp/thumb.jpg
