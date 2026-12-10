@@ -195,7 +195,12 @@ async function refreshList(store) {
       disable_web_page_preview: true,
     });
     if (e.ok) { ui.lastListText = text; log('list refreshed'); return false; }
-    if (/not modified/i.test(e.description || '')) { ui.lastListText = text; return false; }
+    if (/not modified/i.test(e.description || '')) {
+      // 内容与群里已一致（通常是 reload 把内存 lastListText 覆盖回旧值导致的重复渲染）。
+      // 这里要返回 true 触发一次 save，让文件里的 lastListText 跟上，否则下一轮又会重复 edit。
+      ui.lastListText = text;
+      return true;
+    }
     if (/not found|message to edit|MESSAGE_ID_INVALID/i.test(e.description || '')) {
       log('list message gone, recreate');
       ui.listMessageId = null;
