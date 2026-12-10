@@ -23,10 +23,8 @@ jobs:
       - name: Watch
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
-          # tasks.json 放私有仓库（主播清单不公开），录制跑在这个公开仓库（Actions 免费无限）
-          GH_REPO: pickhaverlogan04-blip/withny-record
-          RECORD_REPO: pickhaverlogan04-blip/withny-watchdog
-          GH_REF: main
+          GH_REPO: ${{ github.repository }}
+          GH_REF: ${{ github.ref_name }}
           GITHUB_WORKFLOW: withny-watchdog.yml
           RECORD_WORKFLOW: record.yml
           STREAMERS: ${{ vars.WITHNY_STREAMERS }}
@@ -34,6 +32,6 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           POLL_SEC: '25'
-          JOB_MINUTES: '340'
+          JOB_MINUTES: '320'
           AUTH_CHECK_EVERY: '24'
         run: node watchdog.js
