@@ -843,8 +843,10 @@ async function main() {
 
       for (const username of Object.keys(store.data.active)) {
         const s = live.find((x) => (x.cast?.user?.username || '').toLowerCase() === username);
-        if (s && store.data.active[username].title !== (s.title || '')) {
-          store.data.active[username].title = s.title || '';
+        // 只有拿到非空标题才更新：withny 接口偶尔返回空 title，
+        // 直接覆盖会把已经显示出来的标题清掉（清单里标题消失就是这么来的）
+        if (s && s.title && store.data.active[username].title !== s.title) {
+          store.data.active[username].title = s.title;
           changed = true;
         }
       }
