@@ -427,8 +427,21 @@ async function handleCallback(store, cq) {
       store.data.tasks[username] = { type: 'forever', remain: 0, skipNext: false, name, addedAt: old.addedAt || new Date().toISOString() };
       confirmText = `✅ ${name} — 长期录制（每场都录）`;
     } else if (kind === 's') {
-      store.data.tasks[username] = { type: 'limited', remain: old.remain || 1, skipNext: true, name, addedAt: old.addedAt || new Date().toISOString() };
-      confirmText = `⏭️ ${name} — 跳过本场，从下一场开始录`;
+      // 「录下一场」要分两种情况：
+      //   主播正在播 → skipNext=true，跳过当前这场，改录下一场
+      //   主播没播   → 直接就是"下一场开播时录完整场"，绝不能置 skipNext，
+      //                否则下一场开播时会被派发逻辑当成"要跳过的那一场"跳掉
+      let isLive = false;
+      try {
+        const liveNow = await fetchLive();
+        isLive = liveNow.some((x) => (x.cast?.user?.username || '').toLowerCase() === username);
+      } catch (e) {
+        log('check live for skip failed:', e.message);
+      }
+      store.data.tasks[username] = { type: 'limited', remain: old.remain || 1, skipNext: isLive, name, addedAt: old.addedAt || new Date().toISOString() };
+      confirmText = isLive
+        ? `⏭️ ${name} — 跳过本场，从下一场开始录`
+        : `🎬 ${name} — 当前没播，从下一场开播起录完整场`;
     } else {
       const n = Number(kind) || 1;
       store.data.tasks[username] = { type: 'limited', remain: n, skipNext: false, name, addedAt: old.addedAt || new Date().toISOString() };
