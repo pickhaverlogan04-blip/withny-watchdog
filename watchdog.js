@@ -789,6 +789,11 @@ async function main() {
             }
             // run 已结束（或旧记录没有 runId）：等 60 秒再收尾
             if (Date.now() - (act.endedAt || 0) < 60000) continue;
+            // 没有 runId 的旧记录不能盲目收尾：可能它的 run 还在跑（主播刚下播、
+            // 录制进程还在 10 分钟离线确认期）。只要还有 record run 在跑就先等。
+            if (!act.runId && runs.some((r) => r.status === 'in_progress')) {
+              continue;
+            }
             const ok = run ? run.conclusion === 'success' : false;
             const t = store.data.tasks[u];
             delete store.data.active[u];
