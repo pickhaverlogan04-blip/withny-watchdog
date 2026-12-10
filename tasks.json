@@ -1,5 +1,5 @@
 {
-  "offset": 238138324,
+  "offset": 238138325,
   "tasks": {
     "xxmeluchixx": {
       "type": "forever",
@@ -14,6 +14,13 @@
       "skipNext": false,
       "name": "七猫ちゃん🐈💕",
       "addedAt": "2026-12-10T06:49:04.545Z"
+    },
+    "amasaki_chil_lva": {
+      "type": "limited",
+      "remain": 1,
+      "skipNext": false,
+      "name": "甘咲ちる",
+      "addedAt": "2026-12-10T15:41:13.283Z"
     }
   },
   "active": {
@@ -29,28 +36,12 @@
   "ui": {
     "listChatId": "-1006069138376",
     "listMessageId": 66,
-    "lastListText": "📋 录制清单\n\n📤 上传中 1\n1. 七猫ちゃん🐈💕 · 等待主播下播确认（已 27 分钟）\n\n♾️ 长期 1\n2. めるちゃん",
+    "lastListText": "📋 录制清单\n\n📤 上传中 1\n1. 七猫ちゃん🐈💕 · 等待主播下播确认（已 28 分钟）\n\n♾️ 长期 1\n2. めるちゃん\n\n⏰ 临时 1\n3. 甘咲ちる · 剩 1 场",
     "allListIds": [
       66
     ],
-    "lastMs": 1284,
+    "lastMs": 781,
     "tgSamples": [
-      {
-        "m": "editMessageText",
-        "ms": 521
-      },
-      {
-        "m": "editMessageText",
-        "ms": 488
-      },
-      {
-        "m": "editMessageText",
-        "ms": 509
-      },
-      {
-        "m": "editMessageText",
-        "ms": 537
-      },
       {
         "m": "editMessageText",
         "ms": 259
@@ -66,17 +57,25 @@
       {
         "m": "deleteMessage",
         "ms": 489
+      },
+      {
+        "m": "editMessageText",
+        "ms": 254
+      },
+      {
+        "m": "answerCallbackQuery",
+        "ms": 236
+      },
+      {
+        "m": "editMessageText",
+        "ms": 525
+      },
+      {
+        "m": "editMessageText",
+        "ms": 255
       }
     ],
     "events": [
-      {
-        "cb": "x:77neko_ch",
-        "got": "2026-12-10T06:44:56.014Z"
-      },
-      {
-        "kind": "msg",
-        "ms": 1129
-      },
       {
         "cb": "z",
         "got": "2026-12-10T06:46:48.673Z"
@@ -109,10 +108,18 @@
       {
         "kind": "msg",
         "ms": 1284
+      },
+      {
+        "cb": "a:amasaki_chil_lva:1",
+        "got": "2026-12-10T15:41:13.282Z"
+      },
+      {
+        "cb": "a:amasaki_chil_lva:1",
+        "ms": 781
       }
     ],
     "view": "list",
-    "lastEditAt": 1796917216860,
+    "lastEditAt": 1796917273808,
     "pendingNames": {
       "77neko_ch": "七猫ちゃん🐈💕",
       "amasaki_chil_lva": "甘咲ちる"
