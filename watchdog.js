@@ -677,9 +677,23 @@ async function main() {
   let round = 0;
   let consecutiveErrors = 0;
   let dispatchFailures = 0;
+  let lastLoopAt = Date.now();
+
+  // 卡死自愈：主循环正常 25 秒一轮。若超过 3 分钟毫无进展，说明卡在某个 await 上
+  // （历史上 AbortSignal 失效就造成过整轮停摆）。用独立 interval 监控：
+  // 先 selfDispatch 起一个新实例，再退出自己，由 concurrency 排队让新实例接管。
+  const stuckWatch = setInterval(async () => {
+    if (Date.now() - lastLoopAt > 180000) {
+      log('!!! main loop stuck > 3min, self-dispatch a fresh instance and exit');
+      try { await selfDispatch(); } catch (e) { log('rescue dispatch failed:', e.message); }
+      clearInterval(stuckWatch);
+      process.exit(0);
+    }
+  }, 30000);
 
   while (Date.now() - started < JOB_MINUTES * 60 * 1000) {
     round++;
+    lastLoopAt = Date.now();
 
     // 每 12 轮（约 5 分钟）重新读一次 tasks.json：
     // 文件可能被外部改动（手动修数据、另一个实例、用户直接编辑仓库），
