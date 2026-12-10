@@ -1,5 +1,5 @@
 {
-  "offset": 238138311,
+  "offset": 238138312,
   "tasks": {
     "xxmeluchixx": {
       "type": "forever",
@@ -17,7 +17,7 @@
     "allListIds": [
       66
     ],
-    "lastMs": 0,
+    "lastMs": 699,
     "tgSamples": [
       {
         "m": "sendMessage",
@@ -26,7 +26,32 @@
       {
         "m": "pinChatMessage",
         "ms": 500
+      },
+      {
+        "m": "deleteMessage",
+        "ms": 460
+      },
+      {
+        "m": "answerCallbackQuery",
+        "ms": 462
+      },
+      {
+        "m": "editMessageText",
+        "ms": 238
       }
-    ]
+    ],
+    "events": [
+      {
+        "cb": "r",
+        "got": "2026-12-10T06:34:31.683Z"
+      },
+      {
+        "cb": "r",
+        "msgId": 32,
+        "listId": 66
+      }
+    ],
+    "view": "list",
+    "lastEditAt": 1796884472144
   }
 }
