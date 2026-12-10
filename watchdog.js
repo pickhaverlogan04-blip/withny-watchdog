@@ -192,7 +192,13 @@ async function refreshList(store) {
       ...(kb ? { reply_markup: kb } : { reply_markup: { inline_keyboard: [] } }),
       disable_web_page_preview: true,
     });
-    if (e.ok) { ui.lastListText = text; log('list refreshed'); return false; }
+    if (e.ok) {
+      ui.lastListText = text;
+      log('list refreshed');
+      // 返回 true 让主循环把新的 lastListText 持久化。否则内存与 tasks.json 长期不一致，
+      // 排查问题时看到的永远是几分钟前的旧缓存（曾被这个坑误导过两次）
+      return true;
+    }
     if (/not modified/i.test(e.description || '')) {
       // 内容与群里已一致（通常是 reload 把内存 lastListText 覆盖回旧值导致的重复渲染）。
       // 这里要返回 true 触发一次 save，让文件里的 lastListText 跟上，否则下一轮又会重复 edit。
