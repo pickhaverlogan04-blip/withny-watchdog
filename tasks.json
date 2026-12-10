@@ -1,5 +1,5 @@
 {
-  "offset": 238138315,
+  "offset": 238138316,
   "tasks": {
     "xxmeluchixx": {
       "type": "forever",
@@ -24,20 +24,8 @@
     "allListIds": [
       66
     ],
-    "lastMs": 756,
+    "lastMs": 498,
     "tgSamples": [
-      {
-        "m": "editMessageText",
-        "ms": 238
-      },
-      {
-        "m": "editMessageText",
-        "ms": 467
-      },
-      {
-        "m": "answerCallbackQuery",
-        "ms": 470
-      },
       {
         "m": "sendMessage",
         "ms": 480
@@ -57,6 +45,18 @@
       {
         "m": "editMessageText",
         "ms": 252
+      },
+      {
+        "m": "deleteMessage",
+        "ms": 258
+      },
+      {
+        "m": "answerCallbackQuery",
+        "ms": 465
+      },
+      {
+        "m": "editMessageText",
+        "ms": 496
       }
     ],
     "events": [
@@ -89,12 +89,20 @@
       {
         "cb": "a:77neko_ch:s",
         "ms": 756
+      },
+      {
+        "cb": "m",
+        "got": "2026-12-10T06:44:47.842Z"
       }
     ],
-    "view": "list",
+    "view": "manage",
     "lastEditAt": 1796885075469,
     "pendingNames": {
       "77neko_ch": "七猫ちゃん🐈💕"
-    }
+    },
+    "manageOrder": [
+      "xxmeluchixx",
+      "77neko_ch"
+    ]
   }
 }
