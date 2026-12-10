@@ -48,10 +48,9 @@ async function fetchUserName(username) {
   let saw404 = false;
   for (let i = 0; i < 3; i++) {
     try {
-      const r = await fetch(`${API}/user?username=${encodeURIComponent(username)}`, {
+      const r = await fetchT(`${API}/user?username=${encodeURIComponent(username)}`, {
         headers: { 'user-agent': UA, accept: 'application/json', 'cache-control': 'no-cache' },
-        signal: AbortSignal.timeout(15000),
-      });
+      }, 15000);
       if (r.status === 200) {
         const j = await r.json();
         if (j.name) return { name: j.name };
@@ -71,10 +70,9 @@ async function checkAuth() {
   try { cookies = JSON.parse(raw); } catch { return 'bad-json'; }
   const cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
   try {
-    const r = await fetch(`${API}/users?uuids=00000000-0000-0000-0000-000000000000`, {
+    const r = await fetchT(`${API}/users?uuids=00000000-0000-0000-0000-000000000000`, {
       headers: { 'user-agent': UA, accept: 'application/json', cookie },
-      signal: AbortSignal.timeout(15000),
-    });
+    }, 15000);
     if (r.status === 401 || r.status === 403) return 'expired';
     return 'ok';
   } catch {
@@ -609,9 +607,12 @@ async function waitForSoloRun() {
   if (!self) return true;
   for (let i = 0; i < 90; i++) {
     try {
-      const r = await fetch(
+      // 必须用 fetchT：AbortSignal.timeout 在 undici 上会偶发不生效，
+      // 一旦这次 fetch 挂住，整个 watchdog 就卡在启动阶段（2026-12-10 第三次踩到）
+      const r = await fetchT(
         `${GH_API}/repos/${RECORD_REPO}/actions/workflows/${encodeURIComponent(process.env.GITHUB_WORKFLOW || 'withny-watchdog.yml')}/runs?status=in_progress&per_page=20`,
-        { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${PAT}`, 'user-agent': 'withny-watchdog' }, signal: AbortSignal.timeout(20000) },
+        { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${PAT}`, 'user-agent': 'withny-watchdog' } },
+        20000,
       );
       const j = await r.json();
       const others = (j.workflow_runs || []).filter((x) => x.id !== self);
