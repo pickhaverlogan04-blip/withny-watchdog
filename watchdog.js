@@ -749,6 +749,21 @@ async function main() {
 
       // 上传阶段检测：查后台 run 正在跑哪一步，清单上显示真实阶段（而不是笼统的"上传中"）
       const uploadingNow = Object.keys(store.data.active).filter((u) => store.data.active[u].phase === 'uploading');
+
+      // 下播 3 分钟后主动催录制进程收尾：
+      // record.js 默认要等满 10 分钟离线容忍才退出，真下播时白等 7 分钟。
+      // 3 分钟足够覆盖常见的 OBS 断流重连，同时显著缩短「下播→出视频」的等待。
+      for (const u of uploadingNow) {
+        const act = store.data.active[u];
+        if (!act.stopSent && Date.now() - (act.endedAt || 0) > 180000) {
+          store.data.ui = store.data.ui || {};
+          store.data.ui.stop = { uuid: act.uuid, username: u, at: Date.now(), nudge: true };
+          act.stopSent = true;
+          changed = true;
+          log('nudge record to finish early for', u, '(offline >3min)');
+        }
+      }
+
       if (uploadingNow.length) {
         try {
           const rr = await fetchT(
@@ -797,6 +812,10 @@ async function main() {
             const ok = run ? run.conclusion === 'success' : false;
             const t = store.data.tasks[u];
             delete store.data.active[u];
+            // 收尾时清掉这场残留的停止标记（包括自动催收尾写的 nudge）
+            if (store.data.ui?.stop && (store.data.ui.stop.uuid === act.uuid || store.data.ui.stop.username === u)) {
+              delete store.data.ui.stop;
+            }
             // 只有真正成功的场次才消耗配额；失败/取消要保留任务，等主播下次开播再录
             if (ok && t && t.type === 'limited') {
               t.remain -= 1;
@@ -860,7 +879,8 @@ async function main() {
         const su = store.data.ui.stop.uuid;
         const suName = store.data.ui.stop.username;
         const stillLive = live.some((s) => s.uuid === su);
-        if (!stillLive && Date.now() - (store.data.ui.stop.at || 0) > 120000) {
+        // 自动催收尾的标记（nudge）不在这里清，交给 uploading 收尾流程处理
+        if (!stillLive && !store.data.ui.stop.nudge && Date.now() - (store.data.ui.stop.at || 0) > 120000) {
           delete store.data.ui.stop;
           changed = true;
           log('cleared stale stop flag for', suName || String(su).slice(0, 8));
