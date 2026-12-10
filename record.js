@@ -28,7 +28,7 @@ const VIEW_W = Number(process.env.VIEW_W || 1440);
 const VIEW_H = Number(process.env.VIEW_H || 900);
 const TG_TOKEN = process.env.TG_BOT_TOKEN || '';
 const TG_CHAT = process.env.TG_CHAT_ID || '';
-const GAP_TOLERANCE_MS = Number(process.env.GAP_TOLERANCE_MIN || 15) * 60 * 1000;
+const GAP_TOLERANCE_MS = Number(process.env.GAP_TOLERANCE_MIN || 10) * 60 * 1000;
 const AUDIO_CHECK_MS = 90 * 1000;
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
@@ -417,6 +417,7 @@ async function main() {
   let lastLiveCheck = 0;
   let lastAudioCheck = 0;
   let lastSeenLiveAt = Date.now();
+  let liveCheckFails = 0;
   let silentCount = 0;
   let notifiedSilent = false;
   let lastStopCheck = Date.now();
@@ -450,6 +451,7 @@ async function main() {
       lastLiveCheck = Date.now();
       try {
         const list = await fetchLiveList(cookies);
+        liveCheckFails = 0;
         const byUuid = list.find((s) => s.uuid === UUID);
         if (byUuid) {
           lastSeenLiveAt = Date.now();
@@ -492,7 +494,14 @@ async function main() {
           }
         }
       } catch (e) {
-        log('live check failed:', e.message);
+        liveCheckFails++;
+        log('live check failed:', e.message, 'consecutive:', liveCheckFails);
+        // 兜底：连续 30 次（约 30 分钟）查不到在播状态，就不能无限等下去了——
+        // 否则网络/DNS 故障会让这个 run 一直挂着，占住并发位、后面的主播录不到
+        if (liveCheckFails >= 30) {
+          log('live check failed for ~30min, assume stream ended and finish');
+          break;
+        }
       }
       // 页面被踢回首页就重载
       if (WITH_CHAT && page) {
