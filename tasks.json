@@ -1,6 +1,14 @@
 {
   "offset": 0,
-  "tasks": {},
+  "tasks": {
+    "xxmeluchixx": {
+      "type": "forever",
+      "remain": 0,
+      "skipNext": false,
+      "name": "めるちゃん",
+      "addedAt": "2026-12-10T06:25:40.562Z"
+    }
+  },
   "active": {},
   "ui": {}
 }
