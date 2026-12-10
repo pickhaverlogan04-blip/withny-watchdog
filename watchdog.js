@@ -944,7 +944,12 @@ async function main() {
         } else {
           dispatchFailures++;
           log(`dispatch failure x${dispatchFailures}`);
-          if (dispatchFailures >= 5) throw new Error('dispatch keeps failing (check GH_PAT)');
+          if (dispatchFailures >= 5) {
+            // PAT 失效/过期时 dispatch 和 save 都会失败。TG 用的是独立凭据，
+            // 所以这是「PAT 静默过期」唯一的兜底告警手段。
+            await alert('🚨 连续 5 次派发录制失败：GH_PAT 可能已失效或过期。\n请到 GitHub → Settings → Developer settings → Tokens (classic) 检查，必要时重新生成（选 No expiration）并更新 Secret GH_PAT。');
+            throw new Error('dispatch keeps failing (check GH_PAT)');
+          }
         }
       }
 
