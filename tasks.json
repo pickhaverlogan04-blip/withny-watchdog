@@ -1,5 +1,5 @@
 {
-  "offset": 238138320,
+  "offset": 238138321,
   "tasks": {
     "xxmeluchixx": {
       "type": "forever",
@@ -17,46 +17,18 @@
     "allListIds": [
       66
     ],
-    "lastMs": 473,
+    "lastMs": 1464,
     "tgSamples": [
       {
-        "m": "answerCallbackQuery",
-        "ms": 231
-      },
-      {
         "m": "sendMessage",
-        "ms": 248
-      },
-      {
-        "m": "editMessageText",
-        "ms": 248
-      },
-      {
-        "m": "sendMessage",
-        "ms": 481
+        "ms": 253
       },
       {
         "m": "deleteMessage",
-        "ms": 240
-      },
-      {
-        "m": "deleteMessage",
-        "ms": 458
-      },
-      {
-        "m": "answerCallbackQuery",
-        "ms": 456
-      },
-      {
-        "m": "deleteMessage",
-        "ms": 473
+        "ms": 502
       }
     ],
     "events": [
-      {
-        "cb": "r",
-        "got": "2026-12-10T06:35:27.999Z"
-      },
       {
         "cb": "r",
         "msgId": 66,
@@ -93,6 +65,10 @@
       {
         "cb": "z",
         "got": "2026-12-10T06:46:48.673Z"
+      },
+      {
+        "kind": "msg",
+        "ms": 1464
       }
     ],
     "view": "list",
