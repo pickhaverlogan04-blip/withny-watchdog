@@ -516,7 +516,10 @@ async function tgLoop(store, onSave) {
 // ---------------- github / dispatch ----------------
 
 async function gh(pathname, opts = {}) {
-  const r = await fetch(GH_API + pathname, {
+  // 必须用 fetchT（AbortController + setTimeout）：AbortSignal.timeout 在 undici 上偶发不生效，
+  // 一旦某次 GitHub API 调用挂住，整个 while 循环会越过 JOB_MINUTES，job 被 timeout 杀掉、
+  // 来不及 selfDispatch 续命 —— 2026-12-10 watchdog 就是这么静默停了 13 小时的
+  const r = await fetchT(GH_API + pathname, {
     ...opts,
     headers: {
       accept: 'application/vnd.github+json',
@@ -524,8 +527,7 @@ async function gh(pathname, opts = {}) {
       'user-agent': 'withny-watchdog',
       ...(opts.headers || {}),
     },
-    signal: AbortSignal.timeout(20000),
-  });
+  }, 20000);
   const text = await r.text();
   return { status: r.status, text };
 }
@@ -543,12 +545,21 @@ async function dispatch(stream) {
 }
 
 async function selfDispatch() {
-  const r = await gh(`/repos/${RECORD_REPO}/actions/workflows/${process.env.GITHUB_WORKFLOW || 'withny-watchdog.yml'}/dispatches`, {
-    method: 'POST',
-    body: JSON.stringify({ ref: REF }),
-    headers: { 'content-type': 'application/json' },
-  });
-  log('self-dispatch', r.status);
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await gh(`/repos/${RECORD_REPO}/actions/workflows/${process.env.GITHUB_WORKFLOW || 'withny-watchdog.yml'}/dispatches`, {
+        method: 'POST',
+        body: JSON.stringify({ ref: REF }),
+        headers: { 'content-type': 'application/json' },
+      });
+      log('self-dispatch', r.status);
+      if (r.status === 204) return;
+    } catch (e) {
+      log('self dispatch attempt', i + 1, 'failed', e.message);
+    }
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+  log('self dispatch gave up after 3 attempts');
 }
 
 /**
