@@ -180,7 +180,9 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload to Telegram
-        if: success() && github.event.inputs.skip_upload != '1'
+        # 必须 always()：录制跑到 timeout 被取消时（比如 5 小时 50 分钟上限），
+        # Convert/Volume/artifact 都还能跑完，但 success() 会是 false，导致视频永远进不了群
+        if: always() && github.event.inputs.skip_upload != '1'
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT: ${{ secrets.TG_CHAT_ID }}
