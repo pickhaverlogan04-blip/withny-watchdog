@@ -1,5 +1,5 @@
 {
-  "offset": 238138323,
+  "offset": 238138324,
   "tasks": {
     "xxmeluchixx": {
       "type": "forever",
@@ -29,50 +29,46 @@
   "ui": {
     "listChatId": "-1006069138376",
     "listMessageId": 66,
-    "lastListText": "📋 录制清单\n\n📤 上传中 1\n1. 七猫ちゃん🐈💕 · 等待主播下播确认（已 0 秒）\n\n♾️ 长期 1\n2. めるちゃん",
+    "lastListText": "📋 录制清单\n\n📤 上传中 1\n1. 七猫ちゃん🐈💕 · 等待主播下播确认（已 27 分钟）\n\n♾️ 长期 1\n2. めるちゃん",
     "allListIds": [
       66
     ],
-    "lastMs": 504,
+    "lastMs": 1284,
     "tgSamples": [
+      {
+        "m": "editMessageText",
+        "ms": 521
+      },
+      {
+        "m": "editMessageText",
+        "ms": 488
+      },
+      {
+        "m": "editMessageText",
+        "ms": 509
+      },
+      {
+        "m": "editMessageText",
+        "ms": 537
+      },
+      {
+        "m": "editMessageText",
+        "ms": 259
+      },
+      {
+        "m": "editMessageText",
+        "ms": 490
+      },
       {
         "m": "sendMessage",
         "ms": 253
       },
       {
         "m": "deleteMessage",
-        "ms": 502
-      },
-      {
-        "m": "answerCallbackQuery",
-        "ms": 238
-      },
-      {
-        "m": "editMessageText",
-        "ms": 249
-      },
-      {
-        "m": "editMessageText",
-        "ms": 253
-      },
-      {
-        "m": "deleteMessage",
-        "ms": 265
-      },
-      {
-        "m": "answerCallbackQuery",
-        "ms": 270
-      },
-      {
-        "m": "editMessageText",
-        "ms": 503
+        "ms": 489
       }
     ],
     "events": [
-      {
-        "cb": "d:1",
-        "got": "2026-12-10T06:44:52.998Z"
-      },
       {
         "cb": "x:77neko_ch",
         "got": "2026-12-10T06:44:56.014Z"
@@ -109,12 +105,17 @@
         "cb": "r",
         "msgId": 66,
         "listId": 66
+      },
+      {
+        "kind": "msg",
+        "ms": 1284
       }
     ],
     "view": "list",
-    "lastEditAt": 1796915574041,
+    "lastEditAt": 1796917216860,
     "pendingNames": {
-      "77neko_ch": "七猫ちゃん🐈💕"
+      "77neko_ch": "七猫ちゃん🐈💕",
+      "amasaki_chil_lva": "甘咲ちる"
     },
     "manageOrder": [
       "xxmeluchixx",
