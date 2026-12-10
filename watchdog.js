@@ -779,9 +779,10 @@ async function main() {
         }
       }
 
-      // 自愈：active 有记录但实际没有任何录制 run 在跑（run 被取消/崩溃/手动中断），
-      // 清掉 active 让它重新派发，否则会一直空等 5.5 小时不录
-      if (round % 10 === 5 && Object.keys(store.data.active).length) {
+      // 自愈：每轮都与真实 run 对账（不再每 10 轮）。
+      // 原因：录制到 5 小时会主动截断留给上传，主播还在播时必须尽快重派继续录——
+      // 等 4 分钟才续录就等于丢 4 分钟内容。API 消耗约 144 次/小时，远低于 5000 限额。
+      if (Object.keys(store.data.active).length) {
         try {
           const rr = await fetchT(
             `${GH_API}/repos/${RECORD_REPO}/actions/workflows/${encodeURIComponent(WORKFLOW)}/runs?status=in_progress&per_page=10`,
@@ -801,13 +802,17 @@ async function main() {
               cleared++;
             }
           }
-          // 兼容没有 runId 的旧记录：一个 run 都没有就全清
-          if (runningIds.size === 0) {
-            for (const u of Object.keys(store.data.active)) {
-              if (store.data.active[u].phase !== 'uploading' && !store.data.active[u].runId) {
-                delete store.data.active[u];
-                cleared++;
-              }
+          // 兼容没有 runId 的旧记录：用数量法——active 里没有 runId 的条目数 > 实际在跑的 run 数时，
+          // 说明有场次已经结束但没对账上，清掉多余的（截断续录就靠这条）
+          const noRunId = Object.keys(store.data.active).filter(
+            (u) => !store.data.active[u].runId && store.data.active[u].phase !== 'uploading',
+          );
+          const excess = noRunId.length - runningIds.size;
+          if (excess > 0) {
+            for (const u of noRunId.slice(0, excess)) {
+              log(`self-heal (no runId): reset ${u} for re-dispatch`);
+              delete store.data.active[u];
+              cleared++;
             }
           }
           if (cleared) changed = true;
