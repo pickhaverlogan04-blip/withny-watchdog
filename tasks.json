@@ -1,5 +1,5 @@
 {
-  "offset": 0,
+  "offset": 238138311,
   "tasks": {
     "xxmeluchixx": {
       "type": "forever",
@@ -10,5 +10,23 @@
     }
   },
   "active": {},
-  "ui": {}
+  "ui": {
+    "listChatId": "-1006069138376",
+    "listMessageId": 66,
+    "lastListText": "📋 录制清单\n\n♾️ 长期 1\n1. めるちゃん",
+    "allListIds": [
+      66
+    ],
+    "lastMs": 0,
+    "tgSamples": [
+      {
+        "m": "sendMessage",
+        "ms": 542
+      },
+      {
+        "m": "pinChatMessage",
+        "ms": 500
+      }
+    ]
+  }
 }
