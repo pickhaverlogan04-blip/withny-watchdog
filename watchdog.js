@@ -720,50 +720,53 @@ async function main() {
       if (uploadingNow.length) {
         try {
           const rr = await fetchT(
-            `${GH_API}/repos/${RECORD_REPO}/actions/workflows/${encodeURIComponent(WORKFLOW)}/runs?status=in_progress&per_page=5`,
+            `${GH_API}/repos/${RECORD_REPO}/actions/workflows/${encodeURIComponent(WORKFLOW)}/runs?per_page=20`,
             { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${PAT}`, 'user-agent': 'withny-watchdog' } },
             15000,
           );
           const jj = await rr.json();
           const runs = jj.workflow_runs || [];
-          if (runs.length === 0) {
-            // 后台 run 全部结束：等至少 60 秒再收尾，避免刚结束的抖动
-            const oldEnough = uploadingNow.filter((u) => Date.now() - (store.data.active[u].endedAt || 0) > 60000);
-            for (const u of oldEnough) {
-              const t = store.data.tasks[u];
-              delete store.data.active[u];
-              if (t && t.type === 'limited') {
-                t.remain -= 1;
-                if (t.remain <= 0) delete store.data.tasks[u];
-              }
-              log('upload finished, task closed:', t?.name || u);
-            }
-            if (oldEnough.length) changed = true;
-          } else {
-            // 有 run 在跑：取它当前 in_progress 的步骤名做展示
-            const run = runs[0];
-            const jr = await fetchT(
-              `${GH_API}/repos/${RECORD_REPO}/actions/runs/${run.id}/jobs`,
-              { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${PAT}`, 'user-agent': 'withny-watchdog' } },
-              15000,
-            );
-            const jbj = await jr.json();
-            const steps = ((jbj.jobs || [])[0] || {}).steps || [];
-            const cur = steps.find((s) => s.status === 'in_progress');
-            const PHASE = {
-              Record: '等待主播下播确认',
-              Convert: '转码中',
-              'Volume check': '音量检查',
-              'Pack raw': '打包中',
-              'Upload to Telegram': '正在上传到群',
-            };
-            const phaseText = cur ? PHASE[cur.name] || cur.name : '处理中';
-            for (const u of uploadingNow) {
-              if (store.data.active[u].phaseText !== phaseText) {
-                store.data.active[u].phaseText = phaseText;
+          // 并发录制时不能用「有没有 run 在跑」判断某场是否结束，必须按 runId 精确对账
+          const byId = new Map(runs.map((r) => [r.id, r]));
+          const PHASE = {
+            Record: '等待主播下播确认',
+            Convert: '转码中',
+            'Volume check': '音量检查',
+            'Pack raw': '打包中',
+            'Upload to Telegram': '正在上传到群',
+          };
+          for (const u of uploadingNow) {
+            const act = store.data.active[u];
+            const run = act.runId ? byId.get(act.runId) : null;
+            if (run && run.status === 'in_progress') {
+              // 仍在跑：更新阶段文本
+              const jr = await fetchT(
+                `${GH_API}/repos/${RECORD_REPO}/actions/runs/${run.id}/jobs`,
+                { headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${PAT}`, 'user-agent': 'withny-watchdog' } },
+                15000,
+              );
+              const jbj = await jr.json();
+              const steps = ((jbj.jobs || [])[0] || {}).steps || [];
+              const cur = steps.find((s) => s.status === 'in_progress');
+              const phaseText = cur ? PHASE[cur.name] || cur.name : '处理中';
+              if (act.phaseText !== phaseText) {
+                act.phaseText = phaseText;
                 changed = true;
               }
+              continue;
             }
+            // run 已结束（或旧记录没有 runId）：等 60 秒再收尾
+            if (Date.now() - (act.endedAt || 0) < 60000) continue;
+            const ok = run ? run.conclusion === 'success' : false;
+            const t = store.data.tasks[u];
+            delete store.data.active[u];
+            // 只有真正成功的场次才消耗配额；失败/取消要保留任务，等主播下次开播再录
+            if (ok && t && t.type === 'limited') {
+              t.remain -= 1;
+              if (t.remain <= 0) delete store.data.tasks[u];
+            }
+            log(`upload done (${run ? run.conclusion : 'no-run'}) -> task ${ok ? 'consumed' : 'kept'}:`, t?.name || u);
+            changed = true;
           }
         } catch (e) {
           log('upload phase check failed:', e.message);
