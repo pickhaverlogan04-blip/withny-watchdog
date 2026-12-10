@@ -1,5 +1,5 @@
 {
-  "offset": 238138325,
+  "offset": 238138326,
   "tasks": {
     "xxmeluchixx": {
       "type": "forever",
@@ -40,20 +40,8 @@
     "allListIds": [
       66
     ],
-    "lastMs": 781,
+    "lastMs": 467,
     "tgSamples": [
-      {
-        "m": "editMessageText",
-        "ms": 259
-      },
-      {
-        "m": "editMessageText",
-        "ms": 490
-      },
-      {
-        "m": "sendMessage",
-        "ms": 253
-      },
       {
         "m": "deleteMessage",
         "ms": 489
@@ -73,17 +61,21 @@
       {
         "m": "editMessageText",
         "ms": 255
+      },
+      {
+        "m": "deleteMessage",
+        "ms": 238
+      },
+      {
+        "m": "answerCallbackQuery",
+        "ms": 234
+      },
+      {
+        "m": "editMessageText",
+        "ms": 467
       }
     ],
     "events": [
-      {
-        "cb": "z",
-        "got": "2026-12-10T06:46:48.673Z"
-      },
-      {
-        "kind": "msg",
-        "ms": 1464
-      },
       {
         "cb": "a:77neko_ch:s",
         "got": "2026-12-10T06:49:03.959Z"
@@ -116,10 +108,19 @@
       {
         "cb": "a:amasaki_chil_lva:1",
         "ms": 781
+      },
+      {
+        "cb": "r",
+        "got": "2026-12-10T15:41:20.211Z"
+      },
+      {
+        "cb": "r",
+        "msgId": 66,
+        "listId": 66
       }
     ],
     "view": "list",
-    "lastEditAt": 1796917273808,
+    "lastEditAt": 1796917280211,
     "pendingNames": {
       "77neko_ch": "七猫ちゃん🐈💕",
       "amasaki_chil_lva": "甘咲ちる"
