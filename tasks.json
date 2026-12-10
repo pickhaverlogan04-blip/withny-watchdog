@@ -1,5 +1,5 @@
 {
-  "offset": 238138321,
+  "offset": 238138322,
   "tasks": {
     "xxmeluchixx": {
       "type": "forever",
@@ -7,17 +7,24 @@
       "skipNext": false,
       "name": "めるちゃん",
       "addedAt": "2026-12-10T06:25:40.562Z"
+    },
+    "77neko_ch": {
+      "type": "limited",
+      "remain": 1,
+      "skipNext": false,
+      "name": "七猫ちゃん🐈💕",
+      "addedAt": "2026-12-10T06:49:04.545Z"
     }
   },
   "active": {},
   "ui": {
     "listChatId": "-1006069138376",
     "listMessageId": 66,
-    "lastListText": "📋 录制清单\n\n♾️ 长期 1\n1. めるちゃん",
+    "lastListText": "📋 录制清单\n\n♾️ 长期 1\n1. めるちゃん\n\n⏰ 临时 1\n2. 七猫ちゃん🐈💕 · 剩 1 场",
     "allListIds": [
       66
     ],
-    "lastMs": 1464,
+    "lastMs": 1089,
     "tgSamples": [
       {
         "m": "sendMessage",
@@ -26,22 +33,21 @@
       {
         "m": "deleteMessage",
         "ms": 502
+      },
+      {
+        "m": "answerCallbackQuery",
+        "ms": 238
+      },
+      {
+        "m": "editMessageText",
+        "ms": 249
+      },
+      {
+        "m": "editMessageText",
+        "ms": 253
       }
     ],
     "events": [
-      {
-        "cb": "r",
-        "msgId": 66,
-        "listId": 66
-      },
-      {
-        "kind": "msg",
-        "ms": 1159
-      },
-      {
-        "cb": "a:77neko_ch:s",
-        "got": "2026-12-10T06:44:34.965Z"
-      },
       {
         "cb": "a:77neko_ch:s",
         "ms": 756
@@ -69,10 +75,22 @@
       {
         "kind": "msg",
         "ms": 1464
+      },
+      {
+        "cb": "a:77neko_ch:s",
+        "got": "2026-12-10T06:49:03.959Z"
+      },
+      {
+        "cb": "a:77neko_ch:s",
+        "ms": 1088
+      },
+      {
+        "kind": "cb",
+        "ms": 1089
       }
     ],
     "view": "list",
-    "lastEditAt": 1796885096263,
+    "lastEditAt": 1796885344794,
     "pendingNames": {
       "77neko_ch": "七猫ちゃん🐈💕"
     },
