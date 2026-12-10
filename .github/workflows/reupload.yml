@@ -1,0 +1,79 @@
+name: withny-reupload
+
+# 从已有 artifact 重新上传到 Telegram 群（视频已录好但没进群时用这个补传）
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_name:
+        description: 'artifact 名，例如 withny-48371457778'
+        required: true
+
+concurrency:
+  group: withny-reupload
+  cancel-in-progress: false
+
+jobs:
+  reupload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: out
+          run-id: ${{ github.run_id }}
+        continue-on-error: true
+
+      - name: Fallback download via API
+        if: ${{ !hashFiles('out/recording_main.mp4') }}
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          ID=$(curl -s -H "Authorization: Bearer $GH_PAT" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts?per_page=100" \
+            | jq -r --arg n "${{ inputs.artifact_name }}" '.artifacts[] | select(.name==$n) | .id' | head -1)
+          echo "artifact id=$ID"
+          [ -n "$ID" ] || { echo "::error::artifact not found"; exit 1; }
+          curl -sL -H "Authorization: Bearer $GH_PAT" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$ID/zip" -o /tmp/art.zip
+          unzip -o /tmp/art.zip -d out >/dev/null
+          ls -la out
+
+      - name: Upload to Telegram
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          FILE=""
+          if [ -s out/recording_with_chat.mp4 ]; then FILE=out/recording_with_chat.mp4; else FILE=out/recording_main.mp4; fi
+          if [ ! -s "$FILE" ]; then echo "no video found"; ls -la out; exit 1; fi
+          SIZE=$(stat -c%s "$FILE"); echo "upload $FILE ($SIZE bytes)"
+          META=out/meta.json
+          NAME=$(jq -r '.name // .username // ""' $META 2>/dev/null || echo "")
+          TITLE=$(jq -r '.title // ""' $META 2>/dev/null || echo "")
+          DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          CAP="#${NAME} | ${TITLE} | ${DATE}"
+          DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$FILE" | cut -d. -f1)
+          THUMB=/tmp/thumb.jpg
+          ffmpeg -y -hide_banner -loglevel error -ss "$((DUR/2))" -i "$FILE" -frames:v 1 -vf "scale=320:320:force_original_aspect_ratio=decrease" -q:v 3 "$THUMB" 2>/dev/null || true
+
+          mkdir -p /tmp/tgdata && chmod 777 /tmp/tgdata
+          docker run -d --name tgapi -p 8081:8081 -v /tmp/tgdata:/var/lib/telegram-bot-api \
+            -e TELEGRAM_API_ID=2040 -e TELEGRAM_API_HASH=b18441a1ff607e10a989891a5462e627 \
+            aiogram/telegram-bot-api:latest --local
+          for i in $(seq 1 40); do curl -s --max-time 3 -o /dev/null http://127.0.0.1:8081/ && break; sleep 2; done
+
+          W=$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$FILE")
+          H=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$FILE")
+          THUMB_ARG=""; [ -s "$THUMB" ] && THUMB_ARG="-F thumbnail=@${THUMB}"
+          RESP=$(curl -sf --max-time 3000 -X POST "http://127.0.0.1:8081/bot${TG_BOT_TOKEN}/sendVideo" \
+            -F "chat_id=${TG_CHAT}" -F "video=@${FILE}" -F "caption=${CAP}" $THUMB_ARG \
+            -F "duration=${DUR:-0}" -F "width=${W:-1280}" -F "height=${H:-720}" -F "supports_streaming=true")
+          echo "$RESP" | jq -e '.ok == true' >/dev/null
+          echo "TELEGRAM OK"
