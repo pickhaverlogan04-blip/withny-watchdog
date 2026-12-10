@@ -818,6 +818,19 @@ async function main() {
       }
 
       // 录制中条目的标题跟着直播间走（主播改标题、或旧记录没存 title 时补上）
+      // 清理已结束场次的停止标记：手动触发/非任务主播的录制不会走 active 收尾流程，
+      // 标记会一直残留（虽然通常无害，但会让同一 uuid 永远不被重新派发）
+      if (store.data.ui?.stop) {
+        const su = store.data.ui.stop.uuid;
+        const suName = store.data.ui.stop.username;
+        const stillLive = live.some((s) => s.uuid === su);
+        if (!stillLive && Date.now() - (store.data.ui.stop.at || 0) > 120000) {
+          delete store.data.ui.stop;
+          changed = true;
+          log('cleared stale stop flag for', suName || String(su).slice(0, 8));
+        }
+      }
+
       for (const username of Object.keys(store.data.active)) {
         const s = live.find((x) => (x.cast?.user?.username || '').toLowerCase() === username);
         if (s && store.data.active[username].title !== (s.title || '')) {
