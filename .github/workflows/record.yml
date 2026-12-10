@@ -56,10 +56,16 @@ jobs:
 
       - name: Install deps
         run: |
+          # 绝对不能对 ffmpeg 安装用 `|| true`：装失败的代价是录制时 spawn ffmpeg ENOENT，
+          # 整场直接失败（2026-12-10 就踩过一次）。失败必须让 job 红。
           sudo apt-get update -qq
-          sudo apt-get install -y ffmpeg fonts-noto-cjk p7zip-full >/dev/null 2>&1 || true
+          sudo apt-get install -y ffmpeg fonts-noto-cjk p7zip-full
+          echo "--- 验证工具链 ---"
+          ffmpeg -version | head -1
+          ffprobe -version | head -1
+          jq --version
           if [ "$WITH_CHAT" = "1" ]; then
-            sudo apt-get install -y xvfb fonts-noto-cjk-extra >/dev/null 2>&1 || true
+            sudo apt-get install -y xvfb fonts-noto-cjk-extra || true
           fi
           fc-cache -f >/dev/null 2>&1 || true
           if [ ! -d node_modules/playwright ]; then npm install --no-audit --no-fund; fi
