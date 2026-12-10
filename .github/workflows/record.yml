@@ -20,12 +20,12 @@ on:
         default: '0'
 
 concurrency:
-  # 只有一个 withny 账号 = 同一个"用户身份"，所以同一时刻只允许一个录制任务。
-  # 这不是 oto 那种一次性 refresh_token 互踢，而是：同账号多设备/IP 并发容易被风控、
-  # 且并发任务会共享同一个 cookie 会话。宁可比单场直播慢一点，也不要两场一起炸。
-  # 代价：两个主播同时开播时只能先录一场，另一场排队；等轮到时若已下播，record.js
-  # 会在开头检测到不在播并直接退出（不产生垃圾产物）。
-  group: withny-account-single
+  # 按【场次 uuid】隔离，允许多个主播同时录制。
+  # 之前是全局串行（withny-account-single），导致第二个主播开播时只能排队，
+  # 前一场卡住（主播下播但进程没退）就一直录不到第二场。
+  # 参考同类开源实现 withny-dl（Darkness4/withny-dl）：单账号并发下载多路 HLS 是常规用法，
+  # 真正需要登录态的只有 playback-url 一次请求，并发不会互相踢。
+  group: withny-record-${{ github.event.inputs.stream_uuid || github.run_id }}
   cancel-in-progress: false
 
 jobs:
