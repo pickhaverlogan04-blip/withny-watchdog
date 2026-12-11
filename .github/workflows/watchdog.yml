@@ -2,7 +2,7 @@ name: withny-watchdog
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: '0 */2 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -33,6 +33,6 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           POLL_SEC: '25'
-          JOB_MINUTES: '320'
+          JOB_MINUTES: '190'
           AUTH_CHECK_EVERY: '24'
         run: node watchdog.js
