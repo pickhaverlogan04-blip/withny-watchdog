@@ -1,0 +1,44 @@
+name: withny-keeper
+
+# 守护者：watchdog 一结束就检查有没有在跑的实例；没有就立刻补一个。
+# 用 workflow_run 事件（而不是 cron）触发——GitHub 的 cron 延迟可达数小时，
+# 这是 2026-12-12 那次「监控停了 24 小时」的真正原因。事件驱动几乎即时。
+on:
+  workflow_run:
+    workflows: ["withny-watchdog"]
+    types: [completed]
+  # 双保险：万一 workflow_run 事件也没送到，两小时一次 cron 兜底
+  schedule:
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: withny-keeper
+  cancel-in-progress: false
+
+jobs:
+  ensure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ensure watchdog is running
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -e
+          api() { curl -s -H "Authorization: Bearer $GH_PAT" -H "Accept: application/vnd.github+json" "$@"; }
+
+          # 用 attempt 计数避免和自己刚 dispatch 的实例打架
+          RUNNING=$(api "https://api.github.com/repos/$REPO/actions/workflows/watchdog.yml/runs?status=in_progress&per_page=10" | jq '.workflow_runs | length')
+          QUEUED=$(api "https://api.github.com/repos/$REPO/actions/workflows/watchdog.yml/runs?status=queued&per_page=10" | jq '.workflow_runs | length')
+          echo "watchdog in_progress=$RUNNING queued=$QUEUED"
+
+          if [ "$RUNNING" -gt 0 ] || [ "$QUEUED" -gt 0 ]; then
+            echo "✅ watchdog 在运行（或已排队），无需干预"
+            exit 0
+          fi
+
+          echo "⚠️ watchdog 没有在跑，立刻补一个"
+          api -X POST "https://api.github.com/repos/$REPO/actions/workflows/watchdog.yml/dispatches" -d '{"ref":"main"}' -w '\nhttp=%{http_code}\n'
+          echo "已发起 dispatch"
